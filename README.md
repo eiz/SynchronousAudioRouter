@@ -33,8 +33,7 @@ Discord server at [https://discord.gg/9rwFdMW](https://discord.gg/9rwFdMW).
 
 ## System Requirements
 
-* 64-bit Windows 10 version 2004 or later, or Windows 11. The installer
-  refuses to run on anything older.
+* 64-bit Windows 10 version 2004 or later, or Windows 11.
 * An audio interface which supports ASIO. If your hardware doesn't come with a
   native ASIO driver, you may be able to use ASIO4ALL instead.
 * Digital audio workstation software. SAR is mainly tested using [REAPER](http://www.reaper.fm/).
