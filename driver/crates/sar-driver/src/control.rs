@@ -98,23 +98,29 @@ impl ControlHandle {
         // withdraw itself and has released the device mutex, because the
         // other thread needs the mutex and may in turn be waiting for one
         // of those to go (`Identities`).
-        for endpoint in &endpoints {
-            endpoint.announce_withdrawal();
-        }
-        if let Some(device) = Device::of_request(request) {
-            if let Some(device_state) = device.context::<Sar>() {
-                {
-                    // One hold of the device mutex from the first endpoint
-                    // to the last (section 14): Windows sees the host's
-                    // endpoints go together, and the close is quick.
-                    let guard = device.lock();
-                    for endpoint in &endpoints {
-                        let _ = endpoint.withdraw(&guard, &device_state.identities);
-                    }
-                }
+        //
+        // The device is found before anything is announced. It always is:
+        // a control handle's close is a request for a file of the device.
+        // Were it not, the endpoints would be left as they are, and a later
+        // request for the identity of one of them would be refused by
+        // kernel streaming, not wait for a withdrawal that nobody makes.
+        let device = Device::of_request(request);
+        let device_state = device.and_then(Device::context::<Sar>);
+        if let (Some(device), Some(device_state)) = (device, device_state) {
+            for endpoint in &endpoints {
+                endpoint.announce_withdrawal();
+            }
+            {
+                // One hold of the device mutex from the first endpoint
+                // to the last (section 14): Windows sees the host's
+                // endpoints go together, and the close is quick.
+                let guard = device.lock();
                 for endpoint in &endpoints {
-                    endpoint.wait_withdrawn();
+                    let _ = endpoint.withdraw(&guard, &device_state.identities);
                 }
+            }
+            for endpoint in &endpoints {
+                endpoint.wait_withdrawn();
             }
         }
         drop(endpoints);
