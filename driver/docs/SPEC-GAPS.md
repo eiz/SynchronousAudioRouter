@@ -422,6 +422,10 @@ written. The items continue the numbering of sections A to F.
     handle's and the publish queue's are not held while an endpoint's
     factories are created, and the device mutex is not held for this call.
 
+    *Later still (the note at the head of section L).* Under the device
+    mutex again, which a create request now holds from its first factory to
+    the last thing it does to them.
+
 39. **[A.9] Whether the device mutex is held for the call.** The
     specification does not say, and neither does Microsoft: the function's
     page mentions no mutex, although "Mutexes in AVStream" says that the
@@ -441,6 +445,11 @@ written. The items continue the numbering of sections A to F.
     else". This call, and the switching of a factory's interfaces, are now
     made without it. The first of the two facts above is met another way
     (item 56); the second never said that the mutex is needed.
+
+    *And once more (the note at the head of section L).* Both are made with
+    the device mutex held again: not because they need it, but because the
+    whole of an endpoint's creation, and of its publication, is now one
+    hold.
 
 40. **[A.9] What else "the results are not checked" covers.** Decided as
     follows. [guess]
@@ -825,6 +834,29 @@ more. The driver held kernel streaming's device mutex for the whole of each
 endpoint's creation, for its publication, registry writes included, and for
 the withdrawal of all of a closing handle's endpoints together.
 
+**Superseded in part.** "Kernel streaming's device mutex" in section 14 was
+rewritten afterwards (the owner's decision: one host opening and closing
+quickly, with clean audio, matters more than what a second host's clients
+wait for). The device mutex is held again for the withdrawal of all of a
+closing handle's endpoints together, for a "create endpoint" request from
+its first factory to the last thing it does to them, and for a publication
+from the first registry value to the last interface switched on. The items
+below were written before that and are kept as the record of what was tried.
+Where items 38, 39, 55 to 58, 67 and 68 say that a factory's interfaces are
+switched, its cached filter data written, its symbolic link read or the
+registry values written without the device mutex, that the wrapper gives
+the driver no way to hold the mutex across anything, or that the mutex is
+released between one endpoint and the next, they describe that earlier
+code. The times in items 67 and 68 are its times.
+
+What they say that still holds: none of the driver's own locks is held
+across any of it (items 58, 64 and 65); an endpoint's factories are in one
+place at a time, and a request for an identity that is being withdrawn
+waits for it (item 57); and each of those calls still enters the wrapper's
+gate (item 56), now always on a thread that holds the device mutex as well,
+so a stop, which kernel streaming makes with the mutex held, finds the gate
+empty.
+
 55. **[section 14; item 39] Which kernel streaming calls "need" the device
     mutex.** The specification leaves that to the reader, and names only what
     does not: writing the registry values of A.10. Decided from Microsoft's
@@ -877,15 +909,19 @@ the withdrawal of all of a closing handle's endpoints together.
       first: that refuses later calls and waits for those under way. A
       device that starts again opens it.
 
-    The gate rests on two things Microsoft does not document. First, that
-    kernel streaming calls the device's stop callbacks before it frees the
-    factories, not after. **[rig]** In the runs of item 55 a factory that
+    The gate rests on two things. First, that kernel streaming calls the
+    device's stop callbacks before it frees the factories, not after. Of a
+    stop Microsoft says so, on the page of `KsCreateFilterFactory`: "AVStream
+    automatically frees such create items when the device receives PnP stop
+    (*after* the client has received the PnP stop notification)". [doc] Of
+    a removal that no stop came before, it says nothing. **[rig]** In the
+    runs of item 55 a factory that
     the build never deleted still existed at the first of the two such
     callbacks a device removal makes, and was gone at the second; all 773
     factories of a run had been destroyed by then. Second, that the calls
     under way do not need the device mutex, which kernel streaming holds
-    during those callbacks: shown in item 55. If the first were otherwise on
-    some version of Windows, a call under way while the device is stopped
+    during those callbacks: shown in item 55, not documented. If the first
+    were otherwise for a removal on some version of Windows, a call under way while the device is stopped
     could be working on a freed factory. That needs the device to be stopped
     while a control handle is open or still closing, which Plug and Play
     does not do for an ordinary removal (section 11) and which no scenario
@@ -1166,9 +1202,9 @@ the withdrawal of all of a closing handle's endpoints together.
 
 68. **[sections 6 and 14] Not settled, or not exercised.**
 
-    - The order in which kernel streaming calls the stop callbacks and
+    - The order in which kernel streaming calls the remove callbacks and
       frees the factories, on versions of Windows other than the rig's two
-      (item 56).
+      (item 56; for a stop the order is documented).
     - A device that is stopped while a host is creating, publishing or
       withdrawing endpoints: the gate of item 56 has only ever been shut
       with nobody inside.
@@ -1352,7 +1388,11 @@ needed.
     `DriverEntry`. Not covered: a callback registered and leaked in a
     `DriverEntry` that then fails, for which Windows runs no unload
     routine. The leaked value's own memory stays allocated; Driver
-    Verifier reports that at unload as a leak. [guess]
+    Verifier reports that at unload as a leak. A value that is
+    dropped after the unload routine has dealt with its callback does
+    nothing more: whichever of the two takes the callback's entry out of
+    the list unregisters it and takes the kernel's reference back, and the
+    other finds no entry. [guess]
 
 77. **Finding a device after its removal.** The device is found from a
     request, not from a device object: `Device::of_request` takes a borrow
@@ -1396,3 +1436,65 @@ closing of hosts with parked waits, a host killed while streaming, the
 registry filter, publication on worker threads, and the driver's unload
 and reload; it does not exercise the misuse each fix guards against,
 which the driver does not commit.
+
+## O. A review from outside (pull request 162)
+
+A reader of the pull request listed seven possible defects, most of them
+resting on what Windows does where its documentation is silent, and three
+differences from the existing driver or from these notes. What was found
+for each, and what was decided.
+
+79. **[item 74] A wait that is not parked is not marked pending.**
+    `IrpQueue::park_if` hands back a request the insert callback refused
+    and treats it as untouched. Microsoft's pages say only that
+    `IoCsqInsertIrpEx` "returns the value that was returned by the driver's
+    CsqInsertIrpEx routine". The routine's code (Windows 11, ARM64, kernel
+    10.0.26100.9974, read with Microsoft's public symbols) marks the request
+    pending and sets its cancel routine only after the callback has
+    returned a success status; on a failure it releases the queue's lock
+    and returns. Not checked on other builds. Nothing changed.
+
+80. **[item 78] A property request and its value never share memory.**
+    The wrapper lends a handler the request and the value buffer as two
+    slices. In the same build of `ks.sys`, the routine behind
+    `KsPropertyHandler` allocates one buffer of its own for a request that
+    has none yet, the value space first and the request after it, whatever
+    mode the request is marked as coming from: the mode only chooses
+    between a probed copy and a plain one. It also clears the value space,
+    so the wrapper's clearing of it for a get (item 78) repeats that.
+    Nothing changed.
+
+81. **[item 76] The registry callback before its cookie is known.** The
+    cookie is stored when `CmRegisterCallbackEx` has returned, so a value
+    read that reaches the callback in between is passed through
+    unfiltered. Left: it is a matter of microseconds at the moment
+    filtering starts, and what it costs is one read that is not
+    substituted.
+
+82. **[section 11] A close that could not find its device.** It cannot
+    happen (item 77). The close used to tell its endpoints that they were
+    going before it looked the device up, so if it ever did, a later
+    request for one of their identities would have waited for good. The
+    device is now looked up first, and nothing is announced unless it is
+    found.
+
+83. **[item 58] A publication that fails after its handle has closed**
+    completes with kernel streaming's or the registry's failure, not
+    `STATUS_FILE_CLOSED`. That is the order of item 58 ("kernel streaming's
+    refusal, closed meanwhile"). Nothing changed.
+
+84. **[section 3; item 37] The device is not offered for manual
+    selection.** The INF has `[ControlFlags]` with `ExcludeFromSelect = *`,
+    as the existing driver's has (the reviewer's observation): the device
+    node is the installer's to create, and the driver should not appear in
+    the lists of the Add Hardware wizard. [doc] for the directive ("INF
+    ControlFlags Section").
+
+85. **[section 8] Valid bits per sample are not examined.** A format is
+    accepted on its container size, as sections 8 and A.9 say ("bits per
+    sample equal to `sampleSize` × 8"). The reviewer reports that the
+    existing driver compared the valid bits instead, so a format of 24
+    valid bits in a 32-bit container, refused there by a layout of 4-byte
+    samples, is accepted here. Kept (the owner's decision): the driver does
+    not touch sample values, and such samples are whole 32-bit samples to
+    the host. Section 8 now says so.

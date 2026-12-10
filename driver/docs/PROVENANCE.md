@@ -267,6 +267,22 @@ github.com/MicrosoftDocs/windows-driver-docs, which the owner pointed
 to), for when a device with open handles is removed. `SPEC-GAPS.md`,
 item 77.
 
+## A review of the pull request (`SPEC-GAPS.md`, section O)
+
+A third party read pull request 162 with tools of their own and posted
+what those found. Its points were checked, and four changes made, by the
+integrator outside any clean-context session: a registry callback's value
+that is dropped after unload, the order of a control handle's close, the
+INF's `[ControlFlags]` section and these notes. Consulted:
+
+| Source | What was taken |
+|---|---|
+| The reviewer's comment on the pull request | The points themselves. Two of them say what the existing driver does: that its INF has `[ControlFlags]` with `ExcludeFromSelect=*`, and that it compares a format's valid bits per sample. The first was taken over as it stands; the second was not followed (items 84 and 85). |
+| `nf-wdm-iocsqinsertirpex`, `nc-wdm-io_csq_insert_irp_ex` (Microsoft's driver documentation) | What `IoCsqInsertIrpEx` returns; nothing about when the request is marked pending. |
+| `nf-ks-kscreatefilterfactory` | That create items marked to be freed at a stop are freed after the stop notification. |
+| "INF ControlFlags Section" | The `ExcludeFromSelect` directive. |
+| `ntoskrnl.exe` and `ks.sys` of the development machine (Windows 11, ARM64, 10.0.26100.9974), disassembled with the Windows debugger and Microsoft's public symbols | The order of steps in `IoCsqInsertIrpEx`, and how the routine behind `KsPropertyHandler` allocates and fills its buffer (items 79 and 80). Nothing else of either was read. |
+
 ## Accidental exposure log
 
 - At session start the agent's context contained an automatically attached

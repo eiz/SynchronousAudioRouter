@@ -610,7 +610,11 @@ A client opens a stream by creating an instance of the wave filter's pin 0
 with a format. The format must be extensible PCM at exactly the layout's
 sample rate and bit depth, with no more channels than the endpoint has;
 otherwise the open fails with `STATUS_NO_MATCH`. Fewer channels than the
-endpoint has is allowed.
+endpoint has is allowed. The bit depth that is compared is the size of a
+sample as it is stored (the format's bits per sample); how many of those
+bits the format calls valid is not examined, so 24 valid bits in a 32-bit
+sample are accepted by a layout of 4-byte samples and reach the host as
+32-bit samples.
 
 Only one stream may be open on an endpoint. A second open fails with
 `STATUS_RESOURCE_IN_USE`.
