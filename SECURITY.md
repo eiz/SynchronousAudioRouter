@@ -6,8 +6,7 @@ process's audio, or gain privileges.
 
 ## Reporting a vulnerability
 
-Use **Report a vulnerability** under this repository's **Security** tab. That
-opens a private report that only the maintainer sees. Please don't open a
+Send security bugs to <security@ittybittybinaries.com>. Please don't open a
 public issue for a security problem.
 
 ## Supported versions
