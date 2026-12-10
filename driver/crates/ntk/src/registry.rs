@@ -339,22 +339,25 @@ unsafe fn release_registration<F: RegistryFilter>(kernel_context: usize) {
 }
 
 /// Takes the entry of the callback with this kernel context out of
-/// [`REGISTERED`]. Once the list is empty its memory is handed back too, for
-/// the caller to free after the lock has been let go, so that none is left
-/// at unload.
-fn take_registered(kernel_context: usize) -> Vec<Registered> {
+/// [`REGISTERED`], and says whether it was there: whoever takes a callback's
+/// entry out is the one to unregister it and to take back the kernel's
+/// context reference. Once the list is empty its memory is handed back too,
+/// for the caller to free after the lock has been let go, so that none is
+/// left at unload.
+fn take_registered(kernel_context: usize) -> (bool, Vec<Registered>) {
     let mut registered = REGISTERED.lock();
-    if let Some(position) = registered
+    let position = registered
         .iter()
-        .position(|entry| entry.kernel_context == kernel_context)
-    {
+        .position(|entry| entry.kernel_context == kernel_context);
+    if let Some(position) = position {
         registered.swap_remove(position);
     }
-    if registered.is_empty() {
+    let emptied = if registered.is_empty() {
         core::mem::take(&mut *registered)
     } else {
         Vec::new()
-    }
+    };
+    (position.is_some(), emptied)
 }
 
 /// Unregisters every callback whose [`RegistryCallback`] was never dropped.
@@ -467,8 +470,14 @@ impl<F: RegistryFilter> RegistryCallback<F> {
 impl<F: RegistryFilter> Drop for RegistryCallback<F> {
     fn drop(&mut self) {
         // The entry goes first: the callback is unregistered here, not again
-        // at unload.
-        drop(take_registered(self.kernel_context as usize));
+        // at unload. If the entry is not there, the unload routine has taken
+        // it, and with it the unregistering and the kernel's context
+        // reference: nothing of either is left to this value.
+        let (entered, emptied) = take_registered(self.kernel_context as usize);
+        drop(emptied);
+        if !entered {
+            return;
+        }
         let cookie = LARGE_INTEGER {
             QuadPart: self.registration.cookie.load(Ordering::Acquire),
         };
