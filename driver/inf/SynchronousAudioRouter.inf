@@ -17,6 +17,11 @@ DriverVer   = 11/01/2026,0.14.0.0
 CatalogFile = SynchronousAudioRouter.cat
 PnpLockdown = 1
 
+; Not offered in the lists a user picks a device from by hand (Add Hardware,
+; Have Disk): the installer creates the device node.
+[ControlFlags]
+ExcludeFromSelect = *
+
 [SourceDisksNames]
 1 = %DiskName%
 
