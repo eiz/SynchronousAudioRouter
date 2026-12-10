@@ -182,7 +182,7 @@ jobs:
           "@ | Out-File "$signed/README.txt" -Encoding ascii
 
       - name: Upload test-signed package
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sar-driver-${{ matrix.platform }}-testsigned
           path: artifacts/${{ matrix.platform }}-testsigned/
@@ -195,7 +195,7 @@ jobs:
           subject-path: artifacts/${{ matrix.platform }}/SynchronousAudioRouter.sys
 
       - name: Upload driver package
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sar-driver-${{ matrix.platform }}
           path: artifacts/${{ matrix.platform }}/
@@ -262,7 +262,7 @@ jobs:
           $lines | Out-File "$stage/SHA256SUMS.txt" -Encoding ascii
 
       - name: Upload SarAsio
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sar-asio-${{ matrix.platform }}
           path: artifacts/${{ matrix.platform }}/
@@ -332,7 +332,7 @@ jobs:
           "@ | Out-File "$out/README.txt" -Encoding ascii
 
       - name: Upload installer
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sar-installer-x64-testsigned
           path: artifacts/installer-x64-testsigned/
