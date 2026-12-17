@@ -268,10 +268,14 @@ scenario log's last line names the driver call that never returned.
 
 ## Limitations
 
-- Shared-mode WASAPI only. Exclusive mode and 32-bit clients are not covered
-  yet (the x86 `SarTest.exe` builds and runs `host`/`wasapi`/`run`, but
-  driver installation must use the x64 binary).
+- The `wasapi` streams, and the scenarios built on them, are shared-mode;
+  `conformance` opens one exclusive-mode stream and nothing else does. 32-bit
+  clients are covered only when `-ScenarioToolsDir` points at the x86 builds
+  (the x86 `SarTest.exe` builds and runs `host`/`wasapi`/`run`, but driver
+  installation must use the x64 binary).
 - Timing comes from a Windows timer, so a loaded VM will show some
   discontinuities. They are reported, not failed on, unless
   `--max-discontinuities` is set.
-- Application routing (the registry filter) is not exercised.
+- Application routing is exercised only with no rules, which redirects the
+  audio device enumerator (`app-routing`, `browser-audio-*`). Routing rules are
+  not tested.
