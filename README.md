@@ -84,21 +84,6 @@ ASIO driver is closed. If you're using REAPER, make sure "Close audio device
 when stopped and application is inactive" in the Audio preferences is
 disabled.
 
-## Driver signing
-
-Releases from 0.14.0 on carry a driver signed by Microsoft. They install on
-stock Windows and work with Secure Boot on.
-
-The following do not, and Windows only loads their driver with the
-`testsigning` boot option enabled, which in turn needs Secure Boot off:
-
-* the 0.13.2 prerelease, which is unsigned;
-* the test-signed builds that CI produces for every change (see
-  [BUILDING.md](BUILDING.md)).
-
-For more information about the `testsigning` option, see here:
-https://docs.microsoft.com/en-us/windows-hardware/drivers/install/the-testsigning-boot-configuration-option#enable-or-disable-use-of-test-signed-code
-
 ## License
 
 Synchronous Audio Router is licensed under the GNU General Public License,
