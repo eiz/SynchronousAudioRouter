@@ -74,11 +74,14 @@ if (-not $smctl) {
         -Headers @{ 'x-api-key' = $env:SM_API_KEY } -OutFile $msi
 
     # This installer gets to see the signing credentials, so only run it if
-    # DigiCert signed it.
+    # DigiCert signed it. The organization is matched as a whole component of
+    # the subject: a name with a comma in it is quoted there, so DigiCert's
+    # reads O="DigiCert, Inc.".
     $signature = Get-AuthenticodeSignature $msi
+    $signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '' }
     if ($signature.Status -ne 'Valid' -or
-        $signature.SignerCertificate.Subject -notmatch 'O=DigiCert') {
-        throw "The KeyLocker tools installer isn't validly signed by DigiCert ($($signature.Status))."
+        $signer -notmatch '(^|, )O=("DigiCert, Inc\."|DigiCert Inc\.?)(,|$)') {
+        throw "The KeyLocker tools installer isn't validly signed by DigiCert (status $($signature.Status), signer '$signer')."
     }
 
     $install = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/quiet', '/qn' -PassThru -Wait
