@@ -15,6 +15,8 @@ name: release
 #     driver from the draft release, checks that the driver is the one the
 #     run built, signs the user-mode files and the MSI, and attaches the MSI
 #     to the draft release. Publishing the release stays a manual step.
+#     Nothing that holds the Microsoft-signed driver is kept as a run
+#     artifact, so it stays private until the release is published.
 #
 # Both signing jobs run in the "signing" environment, which holds the KeyLocker
 # credentials and should require a reviewer. BUILDING.md has the setup.
@@ -142,6 +144,12 @@ jobs:
             throw "Run $env:SUBMISSION_RUN built $($run.headSha), but this run is at $env:GITHUB_SHA. Start this stage from the same commit."
           }
 
+          # What this stage attaches holds the Microsoft-signed driver. It may
+          # only go to a release that nobody but collaborators can see yet.
+          $release = gh release view $env:TAG --json isDraft | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't read release $env:TAG." }
+          if (-not $release.isDraft) { throw "Release $env:TAG isn't a draft. This stage only attaches to a draft release." }
+
       - name: Collect the binaries
         shell: pwsh
         run: |
@@ -204,13 +212,11 @@ jobs:
                    ForEach-Object { '{0}  {1}' -f $_.Hash, (Split-Path $_.Path -Leaf) }
           $lines | Out-File release/SHA256SUMS.txt -Encoding ascii
 
-      - name: Upload the release files
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: sar-release-x64
-          path: release/
-          if-no-files-found: error
-
+      # The MSI is not uploaded as a run artifact. It carries the
+      # Microsoft-signed driver, and anyone signed in to GitHub can download
+      # the artifacts of a public repository's runs: it would be out before
+      # the release had been tested and published. It goes to the draft
+      # release only, which collaborators alone can see.
       - name: Attach to the draft release
         shell: pwsh
         run: |
