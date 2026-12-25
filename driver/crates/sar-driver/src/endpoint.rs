@@ -134,8 +134,12 @@ pub struct Endpoint {
     wave_reference: ReferenceString,
     topology_reference: ReferenceString,
     section: Shared<SharedSection>,
-    /// The endpoint's entry among the identities in use on the device.
-    identity: Shared<Identity>,
+    /// Set when the endpoint is about to be withdrawn: nothing new is begun
+    /// on it from then on.
+    withdrawing: AtomicBool,
+    /// Set when the endpoint's factories are gone (or it turned out that
+    /// there would never be any).
+    gone: Completion,
     /// The speaker mask: per endpoint, zero ("direct out") to begin with.
     speaker_mask: AtomicU32,
     state: Mutex<EndpointState>,
@@ -143,105 +147,6 @@ pub struct Endpoint {
 
 fn not_found() -> IoStatus {
     IoStatus::status(NtStatus::NOT_FOUND)
-}
-
-/// An endpoint's identity (section 7) as the rest of the device sees it:
-/// the reference string its filter factories are created under, and whether
-/// those factories still stand in the way of a new endpoint with the same
-/// one.
-pub struct Identity {
-    /// The wave filter's reference string. The topology filter's is derived
-    /// from it, so one comparison covers both.
-    reference: ReferenceString,
-    /// Set when the endpoint has lost its owner: its factories are about to
-    /// be deleted.
-    withdrawing: AtomicBool,
-    /// Set when the endpoint's factories are gone (or it turned out that
-    /// there would never be any).
-    gone: Completion,
-}
-
-impl Identity {
-    /// Whether a factory created under `self`'s reference string could
-    /// collide with one created under `other`'s. Reference strings are
-    /// names, and Windows compares names without regard to case; only ASCII
-    /// letters are folded here. Erring towards "same" costs a short wait,
-    /// erring towards "different" a refused request.
-    fn collides_with(&self, other: &Self) -> bool {
-        let fold = |unit: &u16| match u8::try_from(*unit) {
-            Ok(byte) => u16::from(byte.to_ascii_lowercase()),
-            Err(_) => *unit,
-        };
-        self.reference
-            .as_units()
-            .iter()
-            .map(fold)
-            .eq(other.reference.as_units().iter().map(fold))
-    }
-}
-
-/// The identities of every endpoint of the device whose filter factories
-/// exist, are being created or are being deleted.
-///
-/// It exists for one case. A control handle's endpoints are withdrawn one
-/// at a time, and the device mutex is released in between (section 14), so
-/// a host that starts while its predecessor's handle is still closing can
-/// ask for an endpoint whose old factories have not been deleted yet.
-/// Kernel streaming would refuse the new factories. Instead the new
-/// request waits here, holding no lock, until the old ones are gone, which
-/// takes the time of withdrawing the endpoints ahead of them at most.
-pub struct Identities {
-    list: Mutex<Vec<Shared<Identity>>>,
-}
-
-impl Identities {
-    pub fn try_new() -> Result<Self, NtStatus> {
-        Ok(Self {
-            list: Mutex::try_new(Vec::new())?,
-        })
-    }
-
-    /// Enters `identity`, first waiting for every endpoint of the same
-    /// identity that is being withdrawn to lose its factories. An endpoint
-    /// of the same identity that is not being withdrawn is not waited for:
-    /// kernel streaming refuses the second set of factories, as it always
-    /// has.
-    fn claim(&self, identity: &Shared<Identity>) -> Result<(), NtStatus> {
-        loop {
-            let in_the_way = {
-                let mut list = self.list.lock();
-                let in_the_way = list
-                    .iter()
-                    .find(|other| other.withdrawing.load(Ordering::Acquire) && other.collides_with(identity))
-                    .cloned();
-                if in_the_way.is_none() {
-                    list.try_reserve(1)
-                        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
-                    list.push(identity.clone());
-                }
-                in_the_way
-            };
-            match in_the_way {
-                Some(other) => other.gone.wait(),
-                None => return Ok(()),
-            }
-        }
-    }
-
-    /// The factories of `identity`'s endpoint are gone: takes it out and
-    /// lets go whoever waits for that. Harmless if it was never entered.
-    fn release(&self, identity: &Shared<Identity>) {
-        let removed = {
-            let mut list = self.list.lock();
-            list.iter()
-                .position(|candidate| Shared::ptr_eq(candidate, identity))
-                .map(|position| list.swap_remove(position))
-        };
-        drop(removed);
-        // After the removal, so that a request that wakes up does not find
-        // the entry still there.
-        identity.gone.set();
-    }
 }
 
 impl Endpoint {
@@ -258,12 +163,6 @@ impl Endpoint {
         let wave_reference = reference_string(id.as_units(), request.channel_count, &layout, FilterKind::Wave)?;
         let topology_reference =
             reference_string(id.as_units(), request.channel_count, &layout, FilterKind::Topology)?;
-        let identity = Shared::try_new(Identity {
-            reference: wave_reference.clone(),
-            withdrawing: AtomicBool::new(false),
-            gone: Completion::try_new()?,
-        })?;
-
         Shared::try_new(Self {
             direction: request.direction,
             index: request.index,
@@ -273,7 +172,8 @@ impl Endpoint {
             wave_reference,
             topology_reference,
             section,
-            identity,
+            withdrawing: AtomicBool::new(false),
+            gone: Completion::try_new()?,
             speaker_mask: AtomicU32::new(0),
             state: Mutex::try_new(EndpointState {
                 owner: Some(owner),
@@ -294,14 +194,12 @@ impl Endpoint {
     /// lock held. On failure nothing of the endpoint is left in kernel
     /// streaming; that includes the case that the endpoint lost its owner
     /// meanwhile (`STATUS_FILE_CLOSED`).
-    pub fn create_factories(endpoint: &Shared<Self>, device: &Device, identities: &Identities) -> Result<(), NtStatus> {
-        let created = if endpoint.identity.withdrawing.load(Ordering::Acquire) {
+    pub fn create_factories(endpoint: &Shared<Self>, device: &Device) -> Result<(), NtStatus> {
+        let created = if endpoint.withdrawing.load(Ordering::Acquire) {
             // The control handle has closed already: nothing is created.
             Err(NtStatus::FILE_CLOSED)
         } else {
-            identities
-                .claim(&endpoint.identity)
-                .and_then(|()| Self::build_factories(endpoint, device))
+            Self::build_factories(endpoint, device)
         };
         let (status, factories) = match created {
             Ok((factories, wave_link, topology_link)) => {
@@ -320,7 +218,7 @@ impl Endpoint {
             Err(status) => (status, None),
         };
         endpoint.disown();
-        endpoint.take_down(&device.lock(), identities, factories);
+        endpoint.take_down(&device.lock(), factories);
         Err(status)
     }
 
@@ -420,10 +318,10 @@ impl Endpoint {
     /// On failure the endpoint no longer exists: its factories have been
     /// deleted. `STATUS_FILE_CLOSED` if it lost its owner before or while
     /// it was published.
-    pub fn publish(&self, device: &Device, identities: &Identities) -> Result<(), NtStatus> {
+    pub fn publish(&self, device: &Device) -> Result<(), NtStatus> {
         let taken = {
             let mut state = self.state.lock();
-            if state.owner.is_some() && !self.identity.withdrawing.load(Ordering::Acquire) {
+            if state.owner.is_some() && !self.withdrawing.load(Ordering::Acquire) {
                 state.factories.take()
             } else {
                 None
@@ -463,8 +361,8 @@ impl Endpoint {
             }
         };
         drop(owner);
-        self.identity.withdrawing.store(true, Ordering::Release);
-        self.take_down(&guard, identities, Some(factories));
+        self.withdrawing.store(true, Ordering::Release);
+        self.take_down(&guard, Some(factories));
         Err(status)
     }
 
@@ -522,15 +420,14 @@ impl Endpoint {
         }
     }
 
-    /// Says that the endpoint is about to be withdrawn. From here on a new
-    /// endpoint of the same identity waits for this one's factories to be
-    /// deleted instead of colliding with them, and nothing new is begun on
-    /// this one. The endpoint itself goes on working until it is withdrawn.
+    /// Says that the endpoint is about to be withdrawn: from here on nothing
+    /// new is begun on it. The endpoint itself goes on working until it is
+    /// withdrawn.
     ///
     /// Only memory is touched, so a closing control handle does this for
     /// all its endpoints before it withdraws the first.
     pub fn announce_withdrawal(&self) {
-        self.identity.withdrawing.store(true, Ordering::Release);
+        self.withdrawing.store(true, Ordering::Release);
     }
 
     /// Marks the endpoint as having no owner (section 11): its filters
@@ -559,7 +456,7 @@ impl Endpoint {
     /// switches off and deletes what it has when it finds the endpoint
     /// without an owner, and [`wait_withdrawn`](Self::wait_withdrawn) waits
     /// for it.
-    pub fn withdraw(&self, guard: &DeviceGuard<'_>, identities: &Identities) -> bool {
+    pub fn withdraw(&self, guard: &DeviceGuard<'_>) -> bool {
         self.announce_withdrawal();
         let factories = self.state.lock().factories.take();
         match factories {
@@ -567,7 +464,7 @@ impl Endpoint {
                 factories.switch_off();
                 self.disown();
                 factories.delete(guard);
-                identities.release(&self.identity);
+                self.gone.set();
                 true
             }
             None => {
@@ -581,19 +478,19 @@ impl Endpoint {
     /// them. Waits holding nothing, and only for an endpoint that has lost
     /// its owner: otherwise nobody may ever delete them.
     pub fn wait_withdrawn(&self) {
-        self.identity.gone.wait();
+        self.gone.wait();
     }
 
     /// Ends the existence in kernel streaming of an endpoint that has no
     /// owner, on the thread that has its factories: switches their
     /// interfaces off and deletes them, then lets go whoever waits for
     /// that. With no factories, only the last.
-    fn take_down(&self, guard: &DeviceGuard<'_>, identities: &Identities, factories: Option<Factories>) {
+    fn take_down(&self, guard: &DeviceGuard<'_>, factories: Option<Factories>) {
         if let Some(mut factories) = factories {
             factories.switch_off();
             factories.delete(guard);
         }
-        identities.release(&self.identity);
+        self.gone.set();
     }
 
     // ---- Streams (section 8) -------------------------------------------

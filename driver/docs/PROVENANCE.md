@@ -283,6 +283,10 @@ INF's `[ControlFlags]` section and these notes. Consulted:
 | "INF ControlFlags Section" | The `ExcludeFromSelect` directive. |
 | `ntoskrnl.exe` and `ks.sys` of the development machine (Windows 11, ARM64, 10.0.26100.9974), disassembled with the Windows debugger and Microsoft's public symbols | The order of steps in `IoCsqInsertIrpEx`, and how the routine behind `KsPropertyHandler` allocates and fills its buffer (items 79 and 80). Nothing else of either was read. |
 
+The device-wide list of endpoint identities (`SPEC-GAPS.md`, item 57) was
+removed afterwards by the integrator, at the owner's direction: a deletion,
+for which nothing was consulted.
+
 ## Accidental exposure log
 
 - At session start the agent's context contained an automatically attached

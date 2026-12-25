@@ -26,7 +26,6 @@ use sar_core::{
 
 use crate::{
     control::ControlHandle,
-    endpoint::Identities,
     publish::PublishQueue,
     regfilter::RoutingFilter,
 };
@@ -53,8 +52,6 @@ pub struct DeviceState {
     /// Endpoints waiting to be published, oldest first (section 5: several
     /// create requests "are finished in the order they were made").
     pub publish_queue: Mutex<PublishQueue>,
-    /// The identities of the endpoints whose filter factories exist.
-    pub identities: Identities,
 }
 
 /// The type the kernel-facing traits are implemented on.
@@ -92,7 +89,6 @@ impl DeviceHandler for Sar {
                 jobs: VecDeque::new(),
                 draining: false,
             })?,
-            identities: Identities::try_new()?,
         })
     }
 

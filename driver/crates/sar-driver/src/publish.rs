@@ -67,7 +67,7 @@ impl WorkRoutine for PublishWork {
             // completed until the endpoint has been published.
             let status = match Device::of_request(&job.request) {
                 Some(device) => {
-                    let result = job.endpoint.publish(device, &state.identities);
+                    let result = job.endpoint.publish(device);
                     if result.is_err() {
                         // "... or with the failure that stopped it, in which
                         // case no endpoint exists."

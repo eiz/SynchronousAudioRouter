@@ -88,25 +88,17 @@ impl ControlHandle {
         // 2. Each endpoint is withdrawn, all of them under one hold of the
         // device mutex (section 14). What all of them are told first, which
         // touches memory only, is that they are going: nothing new is begun
-        // on them, and a request for an endpoint with the identity of one
-        // of them waits for it to go.
+        // on them.
         //
         // An endpoint that another thread is still creating or publishing
         // is taken down by that thread. This one waits for it, so that when
         // the close has finished nothing of the handle's is left in kernel
-        // streaming; but only after it has withdrawn every endpoint it can
-        // withdraw itself and has released the device mutex, because the
-        // other thread needs the mutex and may in turn be waiting for one
-        // of those to go (`Identities`).
+        // streaming; but only after it has released the device mutex, which
+        // the other thread needs.
         //
-        // The device is found before anything is announced. It always is:
-        // a control handle's close is a request for a file of the device.
-        // Were it not, the endpoints would be left as they are, and a later
-        // request for the identity of one of them would be refused by
-        // kernel streaming, not wait for a withdrawal that nobody makes.
-        let device = Device::of_request(request);
-        let device_state = device.and_then(Device::context::<Sar>);
-        if let (Some(device), Some(device_state)) = (device, device_state) {
+        // The device is always found: a control handle's close is a request
+        // for a file of the device.
+        if let Some(device) = Device::of_request(request) {
             for endpoint in &endpoints {
                 endpoint.announce_withdrawal();
             }
@@ -116,7 +108,7 @@ impl ControlHandle {
                 // endpoints go together, and the close is quick.
                 let guard = device.lock();
                 for endpoint in &endpoints {
-                    let _ = endpoint.withdraw(&guard, &device_state.identities);
+                    let _ = endpoint.withdraw(&guard);
                 }
             }
             for endpoint in &endpoints {
@@ -336,7 +328,7 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     }
 
     // The factories are created with no lock of the driver's held.
-    if let Err(status) = Endpoint::create_factories(&endpoint, ks_device, &device_state.identities) {
+    if let Err(status) = Endpoint::create_factories(&endpoint, ks_device) {
         control.forget_endpoint(&endpoint);
         return irp.complete(status);
     }
@@ -347,7 +339,7 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     let mut queue = device_state.publish_queue.lock();
     if queue.jobs.try_reserve(1).is_err() {
         drop(queue);
-        if !endpoint.withdraw(&ks_device.lock(), &device_state.identities) {
+        if !endpoint.withdraw(&ks_device.lock()) {
             // The control handle is closing and has taken it over.
             endpoint.wait_withdrawn();
         }

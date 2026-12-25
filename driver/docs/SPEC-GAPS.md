@@ -851,8 +851,7 @@ code. The times in items 67 and 68 are its times.
 
 What they say that still holds: none of the driver's own locks is held
 across any of it (items 58, 64 and 65); an endpoint's factories are in one
-place at a time, and a request for an identity that is being withdrawn
-waits for it (item 57); and each of those calls still enters the wrapper's
+place at a time (item 57); and each of those calls still enters the wrapper's
 gate (item 56), now always on a thread that holds the device mutex as well,
 so a stop, which kernel streaming makes with the mutex held, finds the gate
 empty.
@@ -946,29 +945,26 @@ empty.
       present and refusing everything. For the same reason a closing
       handle's endpoints go on working until their turn comes. What all of
       them are told at the start of the close (memory only) is that they
-      are going, so that nothing new is begun on them and a request for
-      the same identity waits (below).
+      are going, so that nothing new is begun on them.
     - *What a close waits for.* It returns when none of the handle's
       factories is left, as before. An endpoint whose factories another
       thread is still creating is one of them: the endpoint joins the
       handle's endpoints before its factories exist (item 58), so the close
-      sees it. The close withdraws every endpoint it can withdraw itself
-      before it waits for any other, because the thread it waits for may be
-      waiting for one of those (next point).
-    - *The same identity, asked for while it is being withdrawn.* A host
-      that is started while its predecessor's handle is still closing asks
-      for endpoints whose factories may not have been deleted yet. Under the
-      single hold its request simply waited for the whole close. Kernel
-      streaming refuses a second factory with the same reference string, so
-      without care the request would now fail. Resolved: the device keeps
-      the reference strings of the endpoints whose factories exist. A
-      request for one that is being withdrawn waits, holding no lock, until
-      those factories are gone; one that collides with a live endpoint is
-      left to kernel streaming to refuse, as before. Reference strings are
-      compared without regard to the case of ASCII letters (erring towards
-      "same" costs a short wait). [guess] for the comparison; no scenario
-      is known to depend on it, but `recovery-after-kill` starts a host
-      right after killing one.
+      sees it. The close waits only after it has released the device mutex,
+      which the other thread needs.
+    - *The same identity, asked for while it is being withdrawn.* For a
+      time the device kept the reference strings of the endpoints whose
+      factories existed, and a request for one that was being withdrawn
+      waited, holding no lock, until those factories were gone. Removed
+      (the owner's decision). With the device mutex held for a whole close
+      again, a request that arrives during a close waits for the mutex and
+      finds the old factories gone. What the list still covered was an
+      endpoint that another thread is creating or publishing at the moment
+      its handle closes, asked for again by a second host in that window:
+      not a case worth a device-wide list and a wait that nothing bounds.
+      Such a request now fails with kernel streaming's status, as a request
+      for an identity that is in use always has. In the runs with timers
+      (item 68) nobody ever waited at the list.
 
 58. **[sections 5 and 14] "Create endpoint" without the control handle's
     lock.** The request used to hold the device mutex, the control handle's
@@ -1142,7 +1138,7 @@ empty.
     project owner then decided it, and the section now says: fast mutexes
     wherever possible. Every lock of the driver's own is one now: the
     control handle's, the endpoint's, the section's cell allocator's, the
-    publish queue's, the list of identities, the control interface's slot
+    publish queue's, the control interface's slot
     and the registry filter's slot. None had to stay a kernel mutex,
     because by item 65 nothing done under any of them needs
     `PASSIVE_LEVEL`. Where two are held at once (an endpoint's, then its
@@ -1209,10 +1205,10 @@ empty.
       withdrawing endpoints: the gate of item 56 has only ever been shut
       with nobody inside.
     - A host that closes its handle from one thread while another is in
-      "create endpoint", and a new host that asks for an identity whose
-      old factories are still being deleted (item 57). In the runs with
-      timers no wait for an endpoint's factories lasted longer than
-      0.05 ms: none had to wait.
+      "create endpoint". (The wait for an identity that is being
+      withdrawn, which this entry also named, has been removed: item 57.
+      In the runs with timers none lasted longer than 0.05 ms: nobody had
+      to wait.)
     - A second "start registry filter" while the first is in progress
       (item 64).
     - Memory that cannot be locked (item 61): no run produced the failure.
@@ -1476,7 +1472,8 @@ for each, and what was decided.
     going before it looked the device up, so if it ever did, a later
     request for one of their identities would have waited for good. The
     device is now looked up first, and nothing is announced unless it is
-    found.
+    found. (Nothing waits on an announcement any more: the list of
+    identities has since been removed, item 57.)
 
 83. **[item 58] A publication that fails after its handle has closed**
     completes with kernel streaming's or the registry's failure, not
