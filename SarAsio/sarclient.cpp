@@ -19,7 +19,54 @@
 #include "sarclient.h"
 #include "utility.h"
 
+#include <cmath>
+
 namespace Sar {
+
+namespace {
+
+// An endpoint's buffer is integer PCM. When the hardware interface's samples
+// are 32-bit float, the virtual channels' are too, because a host wants one
+// sample type across a device, and each sample is converted on its way
+// between the endpoint and the host: full scale is 2^31 on one side and 1.0
+// on the other. Each direction rounds to what the other side can hold, an
+// integer sample to the 24 significant bits of a float and a float to the
+// nearest 2^-31 of full scale, and a float outside full scale is clipped.
+inline void floatFromInt32(char *target, const char *source)
+{
+    int32_t value;
+
+    memcpy(&value, source, sizeof(value));
+
+    float converted = (float)((double)value * (1.0 / 2147483648.0));
+
+    memcpy(target, &converted, sizeof(converted));
+}
+
+inline void int32FromFloat(char *target, const char *source)
+{
+    float value;
+
+    memcpy(&value, source, sizeof(value));
+
+    double scaled = (double)value * 2147483648.0;
+    int32_t converted;
+
+    if (scaled >= 2147483647.0) {
+        converted = INT32_MAX;
+    } else if (scaled <= -2147483648.0) {
+        converted = INT32_MIN;
+    } else if (scaled != scaled) {
+        // Not a number. Silence, not whatever the cast would make of it.
+        converted = 0;
+    } else {
+        converted = (int32_t)lrint(scaled);
+    }
+
+    memcpy(target, &converted, sizeof(converted));
+}
+
+} // namespace
 
 SarClient::SarClient(
     const DriverConfig& driverConfig,
@@ -42,13 +89,6 @@ void SarClient::tick(long bufferIndex)
     std::lock_guard<std::mutex> registersLockGuard(_registersLock);
     if (!_registers)
         return;
-
-    if (_updateSampleRateOnTick.exchange(false)) {
-        DWORD dummy;
-
-        DeviceIoControl(_device, SAR_SEND_FORMAT_CHANGE_EVENT,
-            nullptr, 0, nullptr, 0, &dummy, nullptr);
-    }
 
     // for each endpoint
     // read isActive, generation and buffer offset/size/position
@@ -82,11 +122,21 @@ void SarClient::tick(long bufferIndex)
             hasUpdatedNotificationHandles = true;
         }
 
-        // If endpoint is not active (no audio client), generate silence
+        // If endpoint is not active (no audio client), generate silence.
+        //
+        // The registers are shared with every process that has a stream on
+        // one of the endpoints, and any of them can write anything there. So
+        // nothing read from them is used before it has been checked against
+        // the buffer, with comparisons that can't wrap: sizes that only look
+        // consistent would send the copies below outside the buffer.
         if (!GENERATION_IS_ACTIVE(generation) ||
             !endpointBufferSize ||
-            positionRegister > endpointBufferSize ||
-            endpointBufferOffset + endpointBufferSize > _sharedBufferSize) {
+            activeChannelCount == 0 ||
+            activeChannelCount > SAR_MAX_CHANNEL_COUNT ||
+            frameChunkSize > endpointBufferSize ||
+            positionRegister >= endpointBufferSize ||
+            endpointBufferOffset > _sharedBufferSize ||
+            endpointBufferSize > _sharedBufferSize - endpointBufferOffset) {
             for (int ti = 0; ti < ntargets; ++ti) {
                 if (asioBuffers[ti]) {
                     ZeroMemory(asioBuffers[ti], asioBufferSize);
@@ -110,13 +160,15 @@ void SarClient::tick(long bufferIndex)
                 endpointDataFirst, firstSize,
                 endpointDataSecond, secondSize,
                 asioBuffers.data(), ntargets, activeChannelCount,
-                asioBufferSize, _bufferConfig.sampleSize);
+                asioBufferSize, _bufferConfig.sampleSize,
+                _bufferConfig.floatSamples);
         } else {
             mux(
                 endpointDataFirst, firstSize,
                 endpointDataSecond, secondSize,
                 asioBuffers.data(), ntargets, activeChannelCount,
-                asioBufferSize, _bufferConfig.sampleSize);
+                asioBufferSize, _bufferConfig.sampleSize,
+                _bufferConfig.floatSamples);
         }
 
         auto lateGeneration = _registers[i].generation;
@@ -187,12 +239,6 @@ bool SarClient::start()
         return false;
     }
 
-    if (!openMmNotificationClient()) {
-        LOG(ERROR) << "Couldn't open MMDevice notification client";
-        stop();
-        return false;
-    }
-
     if (!setBufferLayout()) {
         LOG(ERROR) << "Couldn't set layout";
         stop();
@@ -214,21 +260,6 @@ bool SarClient::start()
 
 void SarClient::stop()
 {
-    if (_mmNotificationClientRegistered) {
-        _mmEnumerator->UnregisterEndpointNotificationCallback(
-            _mmNotificationClient);
-        _mmNotificationClientRegistered = false;
-    }
-
-    if (_mmNotificationClient) {
-        _mmNotificationClient->Release();
-        _mmNotificationClient = nullptr;
-    }
-
-    if (_mmEnumerator) {
-        _mmEnumerator = nullptr;
-    }
-
     if (_device != INVALID_HANDLE_VALUE) {
         _registersLock.lock();
         CancelIoEx(_device, nullptr);
@@ -238,6 +269,16 @@ void SarClient::stop()
         _registers = nullptr;
         _sharedBuffer = nullptr;
         _sharedBufferSize = 0;
+
+        for (auto& notificationHandle : _notificationHandles) {
+            if (notificationHandle.handle) {
+                CloseHandle(notificationHandle.handle);
+                notificationHandle.handle = nullptr;
+            }
+
+            notificationHandle.generation = 0;
+        }
+
         _registersLock.unlock();
     }
 
@@ -304,6 +345,20 @@ bool SarClient::openControlDevice()
 
     _completionPort = CreateIoCompletionPort(_device, nullptr, 0, 0);
 
+    // updateNotificationHandles handles a request that completes at once
+    // right where it made it. Without this mode Windows also queues a
+    // completion packet for such a request, and collecting that packet later
+    // would run the same responses a second time: the handles they carry
+    // would be closed and then kept.
+    if (_completionPort && !SetFileCompletionNotificationModes(
+            _device, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS)) {
+
+        LOG(ERROR) << "SetFileCompletionNotificationModes failed: "
+            << GetLastError();
+        CloseHandle(_completionPort);
+        _completionPort = nullptr;
+    }
+
     if (!_completionPort) {
         CloseHandle(_device);
         _device = nullptr;
@@ -314,34 +369,6 @@ bool SarClient::openControlDevice()
     _notificationHandles.clear();
     _notificationHandles.resize(_driverConfig.endpoints.size());
     free(interfaceDetail);
-    return true;
-}
-
-bool SarClient::openMmNotificationClient()
-{
-    if (FAILED(CoCreateInstance(
-        __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-        __uuidof(IMMDeviceEnumerator), (LPVOID *)&_mmEnumerator))) {
-
-        return false;
-    }
-
-    if (FAILED(CComObject<NotificationClient>::CreateInstance(
-        &_mmNotificationClient))) {
-
-        return false;
-    }
-
-    _mmNotificationClient->AddRef();
-    _mmNotificationClient->setClient(shared_from_this());
-
-    if (FAILED(_mmEnumerator->RegisterEndpointNotificationCallback(
-        _mmNotificationClient))) {
-
-        return false;
-    }
-
-    _mmNotificationClientRegistered = true;
     return true;
 }
 
@@ -369,7 +396,9 @@ bool SarClient::setBufferLayout()
     }
 
     _sharedBuffer = response.virtualAddress;
-    _sharedBufferSize = response.actualSize;
+    // The part endpoints' audio lives in. The registers follow it in the
+    // same view, and no endpoint's buffer may reach into them.
+    _sharedBufferSize = response.registerBase;
     _registers = (SarEndpointRegisters *)
         ((char *)response.virtualAddress + response.registerBase);
     return true;
@@ -387,8 +416,20 @@ bool SarClient::createEndpoints()
             SAR_ENDPOINT_TYPE_PLAYBACK : SAR_ENDPOINT_TYPE_RECORDING;
         request.channelCount = endpoint.channelCount;
         request.index = i++;
-        wcscpy_s(request.name, endpoint.description.c_str());
-        wcscpy_s(request.id, UTF8ToWide(endpoint.id).c_str());
+
+        // wcscpy_s would abort the host process on a value that doesn't fit.
+        // A long name is only cut short; a long ID can't be, since two IDs
+        // could then collide.
+        auto id = UTF8ToWide(endpoint.id);
+
+        if (id.size() > MAX_ENDPOINT_NAME_LENGTH) {
+            LOG(ERROR) << "Endpoint ID " << endpoint.id << " is longer than "
+                << MAX_ENDPOINT_NAME_LENGTH << " characters.";
+            return false;
+        }
+
+        wcsncpy_s(request.name, endpoint.description.c_str(), _TRUNCATE);
+        wcscpy_s(request.id, id.c_str());
 
         if (!DeviceIoControl(_device, SAR_CREATE_ENDPOINT,
             (LPVOID)&request, sizeof(request), nullptr, 0, &dummy, nullptr)) {
@@ -482,7 +523,7 @@ void SarClient::demux(
     void *muxBufferFirst, size_t firstSize,
     void *muxBufferSecond, size_t secondSize,
     void **targetBuffers, int ntargets, int nsources,
-    size_t targetSize, int sampleSize)
+    size_t targetSize, int sampleSize, bool floatSamples)
 {
     int i;
     size_t sourceStride = (size_t)(sampleSize * nsources);
@@ -502,7 +543,12 @@ void SarClient::demux(
              j < targetSize && remaining >= sourceStride;
              j += sampleSize) {
 
-            memcpy((char *)(targetBuffers[i]) + j, buf, sampleSize);
+            if (floatSamples) {
+                floatFromInt32((char *)(targetBuffers[i]) + j, buf);
+            } else {
+                memcpy((char *)(targetBuffers[i]) + j, buf, sampleSize);
+            }
+
             buf += sourceStride;
             remaining -= sourceStride;
 
@@ -526,7 +572,7 @@ void SarClient::mux(
     void *muxBufferFirst, size_t firstSize,
     void *muxBufferSecond, size_t secondSize,
     void **targetBuffers, int ntargets, int nsources,
-    size_t targetSize, int sampleSize)
+    size_t targetSize, int sampleSize, bool floatSamples)
 {
     size_t sourceStride = (size_t)(sampleSize * nsources);
     if (nsources > ntargets)
@@ -546,7 +592,12 @@ void SarClient::mux(
              j < targetSize && remaining >= sourceStride;
              j += sampleSize) {
 
-            memcpy(buf, (char *)(targetBuffers[i]) + j, sampleSize);
+            if (floatSamples) {
+                int32FromFloat(buf, (char *)(targetBuffers[i]) + j);
+            } else {
+                memcpy(buf, (char *)(targetBuffers[i]) + j, sampleSize);
+            }
+
             buf += sourceStride;
             remaining -= sourceStride;
 
@@ -556,91 +607,6 @@ void SarClient::mux(
             }
         }
     }
-}
-
-HRESULT STDMETHODCALLTYPE SarClient::NotificationClient::OnDeviceStateChanged(
-    _In_  LPCWSTR pwstrDeviceId,
-    _In_  DWORD dwNewState)
-{
-    // When a SAR endpoint is re-activated after its initial creation, its
-    // supported sample rate may be different. To force the audio engine to
-    // notice the possible format change, we listen for device state change
-    // events and tell the kernel mode driver to broadcast a
-    // KSEVENT_PINCAPS_FORMATCHANGE event, which causes the audio engine to
-    // re-query the pin capabilities. This isn't needed for newly added
-    // endpoints or non-SAR endpoints, so we filter out those events.
-    if (dwNewState != DEVICE_STATE_ACTIVE) {
-        return S_OK;
-    }
-
-    if (auto client = _client.lock()) {
-        do {
-            CComPtr<IMMDeviceEnumerator> mmEnumerator;
-            CComPtr<IMMDevice> device;
-            CComPtr<IPropertyStore> ps;
-            PROPVARIANT pvalue = {};
-
-            // This seems a bit shady, but MSDN's device events example
-            // initializes COM the same way. It's not clear what the ownership
-            // of the thread that delivers the IMMNotificationClient events is.
-            CoInitialize(NULL);
-
-            if (FAILED(CoCreateInstance(
-                __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                __uuidof(IMMDeviceEnumerator), (LPVOID *)&mmEnumerator))) {
-
-                break;
-            }
-
-            if (FAILED(mmEnumerator->GetDevice(pwstrDeviceId, &device))) {
-                break;
-            }
-
-            if (FAILED(device->OpenPropertyStore(STGM_READ, &ps))) {
-                break;
-            }
-
-            if (FAILED(ps->GetValue(
-                PKEY_SynchronousAudioRouter_EndpointId, &pvalue))) {
-
-                break;
-            }
-
-            client->updateSampleRateOnTick();
-            PropVariantClear(&pvalue);
-        } while(false);
-
-        CoUninitialize();
-    }
-
-    return S_OK;
-}
-
-HRESULT STDMETHODCALLTYPE SarClient::NotificationClient::OnDeviceAdded(
-    _In_  LPCWSTR pwstrDeviceId)
-{
-    return S_OK;
-}
-
-HRESULT STDMETHODCALLTYPE SarClient::NotificationClient::OnDeviceRemoved(
-    _In_  LPCWSTR pwstrDeviceId)
-{
-    return S_OK;
-}
-
-HRESULT STDMETHODCALLTYPE SarClient::NotificationClient::OnDefaultDeviceChanged(
-    _In_  EDataFlow flow,
-    _In_  ERole role,
-    _In_  LPCWSTR pwstrDefaultDeviceId)
-{
-    return S_OK;
-}
-
-HRESULT STDMETHODCALLTYPE SarClient::NotificationClient::OnPropertyValueChanged(
-    _In_  LPCWSTR pwstrDeviceId,
-    _In_  const PROPERTYKEY key)
-{
-    return S_OK;
 }
 
 } // namespace Sar

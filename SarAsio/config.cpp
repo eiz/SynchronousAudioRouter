@@ -17,6 +17,7 @@
 #include "stdafx.h"
 #include "config.h"
 #include "utility.h"
+#include "sar.h"
 
 #include <fstream>
 
@@ -51,9 +52,25 @@ bool EndpointConfig::load(picojson::object& obj)
         type = EndpointType::Playback;
     }
 
+    // The file can be edited by hand or come from a build whose dialog took
+    // any number. A count the driver can't create is brought into range
+    // here, where nothing has been sized by it yet. The endpoint itself is
+    // kept: leaving it out would also delete it, with its name, ID and any
+    // application routed to it, the next time the control panel saves.
+    auto count = poChannelCount->second.get<double>();
+
+    if (!(count >= 1 && count <= SAR_MAX_CHANNEL_COUNT)) {
+        double inRange = count > SAR_MAX_CHANNEL_COUNT ? SAR_MAX_CHANNEL_COUNT : 1;
+
+        LOG(ERROR) << "Endpoint " << poId->second.get<std::string>()
+            << " has a channel count of " << count << "; using " << inRange
+            << ". It must be from 1 to " << SAR_MAX_CHANNEL_COUNT << ".";
+        count = inRange;
+    }
+
     id = poId->second.get<std::string>();
     description = UTF8ToWide(poDescription->second.get<std::string>());
-    channelCount = (int)poChannelCount->second.get<double>();
+    channelCount = (int)count;
 
     if (poAttachPhysical != obj.end() && poAttachPhysical->second.is<bool>()) {
         attachPhysical = poAttachPhysical->second.get<bool>();

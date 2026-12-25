@@ -27,6 +27,9 @@ using namespace Sar;
 SarAsioWrapper *gActiveWrapper;
 
 static const char kNoInterfaceSelected[] = "No Interface Selected";
+// Channels per direction offered while no hardware interface is selected:
+// a stereo pair, since some hosts (Live, Reason) won't open a device without one.
+static const long kFakeChannelCount = 2;
 
 SarAsioWrapper::SarAsioWrapper()
 {
@@ -42,8 +45,18 @@ AsioBool SarAsioWrapper::init(void *sysHandle)
     _userTickWithTime = nullptr;
     _hwnd = (HWND)sysHandle;
 
+    // A configuration saved from the control panel takes effect here, where
+    // everything derived from it is rebuilt.
+    if (_hasPendingConfig) {
+        _config = _pendingConfig;
+        _hasPendingConfig = false;
+    }
+
+    // A hardware interface that didn't open keeps its place in the
+    // configuration. It may only be unplugged or in use, and clearing it here
+    // made the control panel save the empty selection.
     if (!initInnerDriver()) {
-        _config.driverClsid = "";
+        LOG(INFO) << "Running without a hardware interface.";
     }
 
     initVirtualChannels();
@@ -109,7 +122,7 @@ AsioStatus SarAsioWrapper::getChannels(long *inputCount, long *outputCount)
     LOG(INFO) << "SarAsioWrapper::getChannels";
 
     if (!_innerDriver) {
-        *inputCount = *outputCount = 1;
+        *inputCount = *outputCount = kFakeChannelCount;
         return AsioStatus::OK;
     }
 
@@ -245,6 +258,7 @@ AsioStatus SarAsioWrapper::getClockSources(AsioClockSource *clocks, long *count)
         clocks->group = 0;
         clocks->isCurrentSource = AsioBool::True;
         strcpy_s(clocks->name, 32, kNoInterfaceSelected);
+        *count = 1;
         return AsioStatus::OK;
     }
 
@@ -276,7 +290,7 @@ AsioStatus SarAsioWrapper::getSamplePosition(int64_t *pos, int64_t *timestamp)
 AsioStatus SarAsioWrapper::getChannelInfo(AsioChannelInfo *info)
 {
     if (!_innerDriver) {
-        if (info->index != 0) {
+        if (info->index < 0 || info->index >= kFakeChannelCount) {
             return AsioStatus::NotPresent;
         }
 
@@ -309,7 +323,8 @@ AsioStatus SarAsioWrapper::getChannelInfo(AsioChannelInfo *info)
         info->group = 0;
         info->sampleType = (long)_sampleType;
         info->isActive = AsioBool::False; // TODO: when is this true?
-        strcpy_s(info->name, channels[index].name.c_str());
+        strncpy_s(info->name, sizeof(info->name),
+            channels[index].name.c_str(), _TRUNCATE);
         return AsioStatus::OK;
     }
 
@@ -334,16 +349,20 @@ AsioStatus SarAsioWrapper::createBuffers(
         LOG(INFO) << "SarAsioWrapper::createBuffers: no inner driver, trying "
             << "to create fake channels.";
 
-        // Allow allocating a single fake channel if hardware device is not yet
-        // selected. Supports one input and one output.
-        if (channelCount > 2) {
+        // Allow allocating the fake channels if a hardware device is not yet
+        // selected, so a host can load SAR to reach its control panel.
+        if (channelCount > 2 * kFakeChannelCount) {
             return AsioStatus::InvalidMode;
         }
 
         for (long i = 0; i < channelCount; ++i) {
-            if (infos[i].index != 0) {
+            if (infos[i].index < 0 || infos[i].index >= kFakeChannelCount) {
                 return AsioStatus::InvalidMode;
             }
+        }
+
+        for (auto buf : _fakeBuffers) {
+            free(buf);
         }
 
         _fakeBuffers.clear();
@@ -357,6 +376,9 @@ AsioStatus SarAsioWrapper::createBuffers(
             _fakeBuffers.push_back(infos[i].asioBuffers[1]);
         }
 
+        // Nothing ticks without a hardware interface, but controlPanel needs
+        // this one to ask the host for a reset once an interface is chosen.
+        _callbacks.asioMessage = callbacks->asioMessage;
         return AsioStatus::OK;
     }
 
@@ -446,6 +468,7 @@ AsioStatus SarAsioWrapper::createBuffers(
 
     _bufferConfig.periodFrameSize = bufferFrameSize;
     _bufferConfig.sampleSize = getSampleSize(_sampleType);
+    _bufferConfig.floatSamples = _sampleType == Float32LSB;
     _bufferConfig.sampleRate = (int)sampleRate;
 
 
@@ -469,6 +492,17 @@ AsioStatus SarAsioWrapper::createBuffers(
             infos[i].asioBuffers[0] = calloc(bufferFrameSize, getSampleSize(_sampleType));
         channel.asioBuffers[1] =
             infos[i].asioBuffers[1] = calloc(bufferFrameSize, getSampleSize(_sampleType));
+
+        if (!channel.asioBuffers[0] || !channel.asioBuffers[1]) {
+            LOG(ERROR) << "Couldn't allocate virtual channel buffers.";
+            free(channel.asioBuffers[0]);
+            free(channel.asioBuffers[1]);
+            channel.asioBuffers[0] = infos[i].asioBuffers[0] = nullptr;
+            channel.asioBuffers[1] = infos[i].asioBuffers[1] = nullptr;
+            disposeBuffers();
+            return AsioStatus::NoMemory;
+        }
+
         _bufferConfig
             .asioBuffers[0][channel.endpointIndex][channel.channelIndex] =
                 channel.asioBuffers[0];
@@ -504,6 +538,7 @@ AsioStatus SarAsioWrapper::disposeBuffers()
         _fakeBuffers.clear();
         _isFakeChannelStarted[0] = AsioBool::False;
         _isFakeChannelStarted[1] = AsioBool::False;
+        _callbacks = {};
         return AsioStatus::OK;
     }
 
@@ -528,11 +563,21 @@ AsioStatus SarAsioWrapper::disposeBuffers()
 AsioStatus SarAsioWrapper::controlPanel()
 {
     LOG(INFO) << "SarAsioWrapper::controlPanel";
-    auto sheet = std::make_shared<ConfigurationPropertyDialog>(_config);
+    // Show what was last saved, which may not be applied yet.
+    auto sheet = std::make_shared<ConfigurationPropertyDialog>(
+        _hasPendingConfig ? _pendingConfig : _config,
+        _innerDriver, _innerDriverClsid);
 
     if (sheet->show(_hwnd) > 0) {
-        _config = sheet->newConfig();
-        _config.writeFile(ConfigurationPath(L"default.json"));
+        // The channel tables and buffers in use were built from _config, and
+        // a host may go on using them: not every host reloads the driver
+        // when it is asked to reset. So the new configuration is kept aside
+        // until the next init rebuilds them. Swapping _config here left a
+        // host that only recreated its buffers indexing them by endpoints
+        // they weren't built for.
+        _pendingConfig = sheet->newConfig();
+        _hasPendingConfig = true;
+        _pendingConfig.writeFile(ConfigurationPath(L"default.json"));
 
         if (_callbacks.asioMessage) {
             _callbacks.asioMessage(
@@ -566,6 +611,7 @@ AsioStatus SarAsioWrapper::outputReady()
 bool SarAsioWrapper::initInnerDriver()
 {
     _innerDriver = nullptr;
+    _innerDriverClsid = "";
 
     for (auto driver : InstalledAsioDrivers()) {
         if (driver.clsid == _config.driverClsid) {
@@ -574,9 +620,14 @@ bool SarAsioWrapper::initInnerDriver()
             }
 
             if (_innerDriver->init(_hwnd) != AsioBool::True) {
+                // Drop the driver so the wrapper falls back to running
+                // without an inner driver instead of calling into one
+                // that never initialized.
+                _innerDriver = nullptr;
                 return false;
             }
 
+            _innerDriverClsid = driver.clsid;
             return true;
         }
     }
@@ -696,6 +747,11 @@ inline int SarAsioWrapper::getSampleSize(AsioSampleType sampleType)
 
     case Int24LSB:
         return 3;
+
+    // The size of the endpoints' samples, which are 32-bit integers when the
+    // host's are 32-bit float (see sarclient.cpp).
+    case Float32LSB:
+        return 4;
 
     default:
         return 0;
