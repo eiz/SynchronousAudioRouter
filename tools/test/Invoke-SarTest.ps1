@@ -753,6 +753,21 @@ if (-not $SkipKillTest -and $Scenarios -contains 'kill') {
     Write-Host "    -> $($kill.outcome)$(if ($kill.error) { ': ' + $kill.error })"
     $summary.scenarios += $kill
 
+    # Let the endpoint builder catch up with the kill before the next host
+    # starts. It takes a killed host's endpoints down one at a time and is
+    # still at it after both processes have gone; a host started meanwhile
+    # gets its endpoints and then has some of them taken away again. How
+    # long the builder needs is the kill's cost to Windows; one that is
+    # still busy after two minutes fails.
+    $settleTimeout = 120
+    $waited = Wait-EndpointBuilderIdle -TimeoutSeconds $settleTimeout
+    Write-Host "==> settle-after-kill : endpoint builder idle after $waited s"
+    $summary.scenarios += [ordered]@{
+        name = 'settle-after-kill'
+        outcome = if ($waited -lt $settleTimeout) { 'passed' } else { 'failed' }
+        seconds = $waited
+    }
+
     $summary.scenarios += Invoke-Scenario 'recovery-after-kill' (
         @('run', '--endpoints', $count, '--iterations', 1, '--duration', $Duration) + $common)
 }
