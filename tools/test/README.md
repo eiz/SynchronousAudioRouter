@@ -96,6 +96,13 @@ Initialize, which the audio service serializes) or get invalidated. Without
 the wait, `recovery-after-kill` measured that instead of recovery from a
 killed host.
 
+`settle-after-kill` is the same wait between `kill-host` and
+`recovery-after-kill`. A host killed with every stream running leaves the
+builder busy for some ten seconds, and a host started in that time gets its
+endpoints and then has one or two of them taken away and put back, which
+its clients see as invalidated streams. That is Windows working off the
+kill, most visibly on Windows 10, and happens whichever host comes next.
+
 `SarTest.exe watch` runs from before the race through recovery and logs,
 with timestamps, every change in which SAR KS interfaces are enabled, every
 endpoint state change Windows reports, and seconds in which the endpoint
