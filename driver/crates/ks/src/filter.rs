@@ -234,7 +234,7 @@ struct FactoryState {
 ///   consumes it. So no call can overlap the driver's own deletion of the
 ///   factory, or another call on it.
 /// * AVStream's own destruction of factories, when the device stops, waits
-///   for calls that are under way and refuses later ones
+///   for calls that are under way and makes later ones fail
 ///   ([`FactoryCalls`]).
 pub struct FilterFactory {
     raw: sys::PKSFILTERFACTORY,
@@ -528,7 +528,7 @@ fn status_of(result: Result<(), NtStatus>) -> NTSTATUS {
     match result {
         Ok(()) => NtStatus::SUCCESS.0,
         // An error value that is really a success code would make AVStream
-        // carry on with an object the handler refused.
+        // carry on with an object the handler returned an error for.
         Err(status) if status.is_success() => NtStatus::UNSUCCESSFUL.0,
         Err(status) => status.0,
     }

@@ -72,7 +72,7 @@ fn sized_reply(out: &mut [u8], needed: usize, fill: impl FnOnce(&mut [u8])) -> C
 }
 
 /// Fixed-size reply. Kernel streaming enforces the minimum value size before
-/// the handler runs; a short buffer here is refused all the same.
+/// the handler runs; a short buffer here fails all the same.
 fn fixed_reply(out: &mut [u8], needed: usize, fill: impl FnOnce(&mut [u8])) -> Completion {
     if out.len() < needed {
         Completion::new(NtStatus::BUFFER_TOO_SMALL, needed)

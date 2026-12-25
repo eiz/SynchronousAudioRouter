@@ -200,7 +200,7 @@ requires a handle opened for both reading and writing data.
 
 Nothing can be opened relative to a control handle. A create request that
 names a control handle as its parent, whatever name it carries and an empty
-one included, is refused with `STATUS_OBJECT_NAME_NOT_FOUND`, and the control
+one included, fails with `STATUS_OBJECT_NAME_NOT_FOUND`, and the control
 handle goes on working. The same holds for anything else that would hand a
 control handle's file to kernel streaming: what such a file keeps in its
 context belongs to the driver, and kernel streaming must never be given the
@@ -275,7 +275,7 @@ Output (16 bytes):
 | `actualSize` | 4 | Size of the whole section in bytes |
 | `registerBase` | 4 | Offset of the register table within the section |
 
-The request is refused with `STATUS_INVALID_PARAMETER` unless all of these
+The request fails with `STATUS_INVALID_PARAMETER` unless all of these
 hold:
 
 - `bufferSize` is between 1 and 134,217,728 (128 MiB)
@@ -318,7 +318,7 @@ Input (268 bytes), no output:
 | `id` | 128 | Identifier, UTF-16, up to 63 characters and a terminator |
 | `name` | 128 | Display name, UTF-16, up to 63 characters and a terminator |
 
-The request is refused with `STATUS_INVALID_PARAMETER` unless `type` is 1 or
+The request fails with `STATUS_INVALID_PARAMETER` unless `type` is 1 or
 2, `index` is below 2,340, and `channelCount` is between 1 and 32. The driver
 treats character 64 of `id` and `name` as a terminator whatever it holds.
 
@@ -547,7 +547,7 @@ Properties on the filter (standard pin property set):
 |---|---|
 | Global instance count | For pin 0: one possible, and one current while a stream is open. For other pins: none |
 | Proposed data format, get | For pin 0: the default format (below) |
-| Proposed data format, set | For pin 0: accepts a format the pin could be opened with, refuses others with `STATUS_NO_MATCH` |
+| Proposed data format, set | For pin 0: succeeds for a format the pin could be opened with, fails for others with `STATUS_NO_MATCH` |
 | Physical connection | For pin 1: the topology filter's interface path, and its pin 0 |
 
 Property on the node (standard audio property set):
@@ -657,7 +657,7 @@ size rounded up to whole cells.
 The request fails with `STATUS_INVALID_PARAMETER` if the buffer would be
 empty, and with `STATUS_INSUFFICIENT_RESOURCES` if it would not fit in the
 audio area or no long enough run of free cells exists. Every step of the size
-calculation is done without wrapping: a request that is too large is refused,
+calculation is done without wrapping: a request that is too large fails,
 never reduced to a small number.
 
 On success the driver takes the first run of free cells that is long enough,
@@ -930,10 +930,10 @@ can be made at that level, so Driver Verifier turns a violation of this rule
 into a stop instead of a slow request. A lock that cannot be of that kind is
 an exception to be justified one by one.
 
-### Refusals that need no lock
+### Failures that need no lock
 
-A request that the driver refuses without looking at an endpoint's state is
-refused without taking that endpoint's lock. The WaveRT properties the driver
+A request that fails without the driver looking at an endpoint's state
+fails without taking that endpoint's lock. The WaveRT properties the driver
 does not implement (section 8) are the case that matters: Windows may ask for
 the presentation position periodically while a stream runs.
 
@@ -1101,7 +1101,7 @@ low 32 bits; the high 32 are zero.
 | `type`, `index` or `channelCount` out of range | `STATUS_INVALID_PARAMETER` | 0 | immediate |
 | No layout set | `STATUS_INVALID_STATE_TRANSITION` | 0 | immediate |
 | Out of memory | `STATUS_INSUFFICIENT_RESOURCES` | 0 | immediate |
-| Kernel streaming refuses either filter factory | Its status | 0 | immediate |
+| Creating either filter factory fails in kernel streaming | Its status | 0 | immediate |
 | The handle closed meanwhile | `STATUS_FILE_CLOSED` | 0 | immediate |
 | Otherwise | `STATUS_PENDING`, then `STATUS_SUCCESS` or the status that stopped publication | 0 | later, on a system worker thread |
 
@@ -1238,7 +1238,7 @@ its origin must not decide this. Requests from 32-bit processes reach the
 driver through `ksthunk.sys`, the filter Windows places above every kernel
 streaming device to convert 32-bit requests, and it passes them on marked as
 coming from kernel mode, while the handle value in them is still the 32-bit
-process's own. A value that names a kernel handle is refused like any other
+process's own. A value that names a kernel handle fails like any other
 handle the caller has no right to. (A lookup with kernel access would skip
 the access check and accept kernel handles; Driver Verifier stops the machine
 when a driver does it with a user-mode handle.)

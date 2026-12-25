@@ -88,25 +88,17 @@ impl ControlHandle {
         // 2. Each endpoint is withdrawn, all of them under one hold of the
         // device mutex (section 14). What all of them are told first, which
         // touches memory only, is that they are going: nothing new is begun
-        // on them, and a request for an endpoint with the identity of one
-        // of them waits for it to go.
+        // on them.
         //
         // An endpoint that another thread is still creating or publishing
         // is taken down by that thread. This one waits for it, so that when
         // the close has finished nothing of the handle's is left in kernel
-        // streaming; but only after it has withdrawn every endpoint it can
-        // withdraw itself and has released the device mutex, because the
-        // other thread needs the mutex and may in turn be waiting for one
-        // of those to go (`Identities`).
+        // streaming; but only after it has released the device mutex, which
+        // the other thread needs.
         //
-        // The device is found before anything is announced. It always is:
-        // a control handle's close is a request for a file of the device.
-        // Were it not, the endpoints would be left as they are, and a later
-        // request for the identity of one of them would be refused by
-        // kernel streaming, not wait for a withdrawal that nobody makes.
-        let device = Device::of_request(request);
-        let device_state = device.and_then(Device::context::<Sar>);
-        if let (Some(device), Some(device_state)) = (device, device_state) {
+        // The device is always found: a control handle's close is a request
+        // for a file of the device.
+        if let Some(device) = Device::of_request(request) {
             for endpoint in &endpoints {
                 endpoint.announce_withdrawal();
             }
@@ -116,7 +108,7 @@ impl ControlHandle {
                 // endpoints go together, and the close is quick.
                 let guard = device.lock();
                 for endpoint in &endpoints {
-                    let _ = endpoint.withdraw(&guard, &device_state.identities);
+                    let _ = endpoint.withdraw(&guard);
                 }
             }
             for endpoint in &endpoints {
@@ -172,7 +164,7 @@ pub fn dispatch(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult {
             let status = start_registry_filter();
             irp.complete(status)
         }
-        // Unknown requests are refused. (The specification lists "unknown
+        // Unknown requests fail. (The specification lists "unknown
         // control requests succeed" as a gap that should be closed.)
         None => irp.complete(NtStatus::INVALID_DEVICE_REQUEST),
     }
@@ -180,8 +172,8 @@ pub fn dispatch(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult {
 
 /// "Set buffer layout": creates the section and fixes the audio format.
 fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
-    if let Err(refusal) = check_input_length(irp.input_length(), LayoutRequest::SIZE) {
-        return irp.complete(refusal);
+    if let Err(failure) = check_input_length(irp.input_length(), LayoutRequest::SIZE) {
+        return irp.complete(failure);
     }
     let raw = match irp.read_user_input::<{ LayoutRequest::SIZE }>(USER_BUFFER_ALIGNMENT) {
         Ok(raw) => raw,
@@ -195,7 +187,7 @@ fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
     // May the layout be set at all? Checked again when it is committed; the
     // lock is not held in between, because the steps there touch the
     // caller's memory and may take a while.
-    let refusal = |state: &ControlState| {
+    let failure = |state: &ControlState| {
         if state.closing {
             Some(NtStatus::FILE_CLOSED)
         } else if state.section.is_some() {
@@ -204,8 +196,8 @@ fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
             None
         }
     };
-    let refused = refusal(&control.state.lock());
-    if let Some(status) = refused {
+    let failed = failure(&control.state.lock());
+    if let Some(status) = failed {
         return irp.complete(status);
     }
 
@@ -213,8 +205,8 @@ fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
     // that cannot be delivered undoes the layout: the request can then be
     // repeated. (The specification lists "a failed reply leaves the layout
     // set" as a gap.)
-    if let Err(refusal) = check_output_length(irp.output_length(), LayoutReply::SIZE) {
-        return irp.complete(refusal);
+    if let Err(failure) = check_output_length(irp.output_length(), LayoutReply::SIZE) {
+        return irp.complete(failure);
     }
     if let Err(status) = irp.probe_user_output(LayoutReply::SIZE, USER_BUFFER_ALIGNMENT) {
         return irp.complete(IoStatus::new(status, LayoutReply::SIZE));
@@ -236,7 +228,7 @@ fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
     }
 
     let mut state = control.state.lock();
-    if let Some(status) = refusal(&state) {
+    if let Some(status) = failure(&state) {
         // The handle closed, or another request set the layout, meanwhile.
         drop(state);
         drop(view);
@@ -251,8 +243,8 @@ fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
 /// "Create endpoint": builds the endpoint's filters now and queues its
 /// publication; the request completes when that is done.
 fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult {
-    if let Err(refusal) = check_input_length(irp.input_length(), EndpointRequest::SIZE) {
-        return irp.complete(refusal);
+    if let Err(failure) = check_input_length(irp.input_length(), EndpointRequest::SIZE) {
+        return irp.complete(failure);
     }
     let raw = match irp.read_user_input::<{ EndpointRequest::SIZE }>(USER_BUFFER_ALIGNMENT) {
         Ok(raw) => raw,
@@ -286,7 +278,7 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     //
     // Two endpoints with one index would share a register record. (The
     // specification lists "indexes are not checked for reuse" as a gap.)
-    let refusal = |state: &ControlState| {
+    let failure = |state: &ControlState| {
         if state.closing {
             Some(NtStatus::FILE_CLOSED)
         } else if state.section.is_none() {
@@ -299,7 +291,7 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     };
     let section = {
         let state = control.state.lock();
-        match refusal(&state) {
+        match failure(&state) {
             Some(status) => Err(status),
             None => state.section.clone().ok_or(NtStatus::INVALID_STATE_TRANSITION),
         }
@@ -317,26 +309,26 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     // That reserves its index, and it lets a close of the handle that comes
     // while the factories are being created see the endpoint and wait for
     // it to be undone.
-    let refused = {
+    let failed = {
         let mut state = control.state.lock();
-        let refused = refusal(&state).or_else(|| {
+        let failed = failure(&state).or_else(|| {
             state
                 .endpoints
                 .try_reserve(1)
                 .is_err()
                 .then_some(NtStatus::INSUFFICIENT_RESOURCES)
         });
-        if refused.is_none() {
+        if failed.is_none() {
             state.endpoints.push(endpoint.clone());
         }
-        refused
+        failed
     };
-    if let Some(status) = refused {
+    if let Some(status) = failed {
         return irp.complete(status);
     }
 
     // The factories are created with no lock of the driver's held.
-    if let Err(status) = Endpoint::create_factories(&endpoint, ks_device, &device_state.identities) {
+    if let Err(status) = Endpoint::create_factories(&endpoint, ks_device) {
         control.forget_endpoint(&endpoint);
         return irp.complete(status);
     }
@@ -347,7 +339,7 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     let mut queue = device_state.publish_queue.lock();
     if queue.jobs.try_reserve(1).is_err() {
         drop(queue);
-        if !endpoint.withdraw(&ks_device.lock(), &device_state.identities) {
+        if !endpoint.withdraw(&ks_device.lock()) {
             // The control handle is closing and has taken it over.
             endpoint.wait_withdrawn();
         }

@@ -397,7 +397,7 @@ unsafe impl<F: RegistryFilter> Sync for RegistryCallback<F> {}
 impl<F: RegistryFilter> RegistryCallback<F> {
     /// Registers `filter` at the given altitude (a decimal string).
     ///
-    /// Refused with `STATUS_NOT_SUPPORTED` unless the driver's unload routine
+    /// Fails with `STATUS_NOT_SUPPORTED` unless the driver's unload routine
     /// is this crate's ([`crate::dispatch::install_file_handler`]), which is
     /// what unregisters a callback whose value is never dropped.
     pub fn register(driver: DriverHandle, altitude: &[u16], filter: F) -> Result<Self, NtStatus> {

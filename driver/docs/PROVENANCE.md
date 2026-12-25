@@ -197,7 +197,7 @@ with no web search. No crate source was opened.
 
 ## Files kernel streaming must not be given (section 5)
 
-Still the same engineer and session. Consulted for refusing opens relative to
+Still the same engineer and session. Consulted for failing opens relative to
 a control handle (`SPEC-GAPS.md`, section M), beyond the above:
 
 | Source | What was taken |
@@ -282,6 +282,10 @@ INF's `[ControlFlags]` section and these notes. Consulted:
 | `nf-ks-kscreatefilterfactory` | That create items marked to be freed at a stop are freed after the stop notification. |
 | "INF ControlFlags Section" | The `ExcludeFromSelect` directive. |
 | `ntoskrnl.exe` and `ks.sys` of the development machine (Windows 11, ARM64, 10.0.26100.9974), disassembled with the Windows debugger and Microsoft's public symbols | The order of steps in `IoCsqInsertIrpEx`, and how the routine behind `KsPropertyHandler` allocates and fills its buffer (items 79 and 80). Nothing else of either was read. |
+
+The device-wide list of endpoint identities (`SPEC-GAPS.md`, item 57) was
+removed afterwards by the integrator, at the owner's direction: a deletion,
+for which nothing was consulted.
 
 ## Accidental exposure log
 

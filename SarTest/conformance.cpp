@@ -362,7 +362,7 @@ void accessCases(Report& report, const std::wstring& path)
     LayoutRequest request = validLayout(1 << 20);
     LayoutReply reply = {};
 
-    // The request codes ask for read and write access; Windows refuses the
+    // The request codes ask for read and write access; Windows fails the
     // request before the driver sees it.
     report.spec("set buffer layout on a handle without write access",
         controlRequest(readOnly, kSetBufferLayout, &request, sizeof(request), &reply, sizeof(reply)),
@@ -499,7 +499,7 @@ void beforeLayoutCases(Report& report, const std::wstring& path)
 
     // Nothing above may have set a layout.
     endpoint = validEndpoint(2, 0, 2, L"SarConformance-early", L"early");
-    report.spec("no refused request set a layout",
+    report.spec("no failed request set a layout",
         controlRequest(device, kCreateEndpoint, &endpoint, sizeof(endpoint), nullptr, 0),
         kStatusInvalidStateTransition);
     CloseHandle(device);
@@ -1120,7 +1120,7 @@ void endpointAndStreamCases(Report& report, const std::wstring& path, const Args
             error = ok ? 0 : GetLastError();
         }
 
-        report.check("a read on a control handle is refused", !ok,
+        report.check("a read on a control handle fails", !ok,
             "Win32 error " + std::to_string(error));
         CloseHandle(overlapped.hEvent);
     }
@@ -1164,7 +1164,7 @@ void endpointAndStreamCases(Report& report, const std::wstring& path, const Args
 }
 
 // A file opened relative to a control handle is neither a control handle nor
-// anything kernel streaming made, so the open has to be refused, and the
+// anything kernel streaming made, so the open has to fail, and the
 // control handle has to work afterwards.
 void relativeOpenCases(Report& report, const std::wstring& path)
 {
@@ -1199,7 +1199,7 @@ void relativeOpenCases(Report& report, const std::wstring& path)
         LONG status = create(&child, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &attributes, &iosb,
             nullptr, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, 1 /* FILE_OPEN */, 0, nullptr, 0);
 
-        report.check(std::string("an open of \"") + narrow(text) + "\" relative to a control handle is refused",
+        report.check(std::string("an open of \"") + narrow(text) + "\" relative to a control handle fails",
             status < 0, statusText((uint32_t)status));
 
         if (status >= 0 && child) {
@@ -1367,7 +1367,7 @@ void foreignHandleCases(Report& report, const std::wstring& path)
     LONG status = 0;
     HANDLE pin = openPin(device, &status);
 
-    // Refused or not, the machine is still here to say so.
+    // Whether it failed or not, the machine is still here to say so.
     report.check("a pin connection naming a control handle as its target is survived", true,
         statusText((uint32_t)status));
 

@@ -867,7 +867,7 @@ void ksWorker(Shared& shared, Worker& self)
 
         if (onPin && rng.chance(70)) {
             // The pin's own properties, with the fields a driver has to
-            // distrust set to what it has to refuse.
+            // distrust set to values that have to fail.
             property->Set = rng.chance(75) ? KSPROPSETID_RtAudio : KSPROPSETID_Connection;
             property->Id = rng.below(rng.chance(90) ? 12 : 40);
             property->Flags = rng.chance(75) ? KSPROPERTY_TYPE_GET : KSPROPERTY_TYPE_SET;

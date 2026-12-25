@@ -83,6 +83,20 @@ $ErrorActionPreference = 'Stop'
 # disturbed, since the sounds are 16-bit. The user's sound scheme is emptied
 # for the run and put back afterwards.
 $script:soundEvents = @()
+# Waits until a WASAPI client started by this script is streaming, and then
+# long enough for its streams to have started and carried the signal. What
+# is done to the host next has to land while they run, and how long the
+# client takes to get that far varies (finding the endpoints, letting them
+# settle, opening every stream).
+function Wait-SarStreaming([System.Diagnostics.Process]$Process, [string]$Log) {
+    $by = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $by -and -not $Process.HasExited -and
+           -not (Select-String -Path $Log -Pattern 'Streaming on' -Quiet -ErrorAction SilentlyContinue)) {
+        Start-Sleep -Milliseconds 250
+    }
+    Start-Sleep -Seconds 3
+}
+
 function Disable-SystemSounds {
     $apps = Get-Item 'HKCU:\AppEvents\Schemes\Apps' -ErrorAction SilentlyContinue
     if (-not $apps) { return }
@@ -603,7 +617,7 @@ if ($Scenarios -contains 'issues') {
 }
 
 if ($Scenarios -contains 'conformance') {
-    # Every request of the control interface, the refused ones included, sent
+    # Every request of the control interface, the failing ones included, sent
     # to the driver directly; then a stream on a section whose audio area is
     # not a multiple of 64 KiB, which SarAsio never asks for.
     $conformance = @('conformance', '--registry-filter')
@@ -681,7 +695,7 @@ if (-not $SkipKillTest -and $Scenarios -contains 'kill') {
         -ArgumentList @('wasapi', '--endpoints', $count, '--channels', $Channels, '--duration', 15,
             '--expect-invalidation', '--results', "`"$wasapiJson`"")
     $null = $wasapiProc.Handle
-    Start-Sleep -Seconds 5
+    Wait-SarStreaming $wasapiProc $wasapiLog
 
     # A host that already died on its own isn't killed mid-stream.
     $hostAliveAtKill = -not $hostProc.HasExited
@@ -758,7 +772,7 @@ if ($Scenarios -contains 'formats') {
         '--sarasio', "`"$sarAsio`"")
     try {
         foreach ($rate in 44100, 88200, 176400, 192000) {
-            # SarAsio refuses an ASIO buffer longer than the audio engine's
+            # SarAsio does not accept an ASIO buffer longer than the audio engine's
             # 10 ms period, so the clock's period follows the rate.
             $env:SAR_TEST_CLOCK_FRAMES = "$([int]($rate / 100))"
             $summary.scenarios += Invoke-Scenario "rate-$rate" (
@@ -924,7 +938,7 @@ if ($Scenarios -contains 'unload') {
 
 # Asks Plug and Play to disable the SAR device while a host has endpoints and
 # clients are streaming through them, which takes the driver through the
-# query-remove path with everything open. Windows refuses to remove a device
+# query-remove path with everything open. Windows will not remove a device
 # that has a handle open on it, so the expected course is: the audio engine
 # lets go of its streams, the host's control handle vetoes the removal, and
 # the device stays. Whichever way it goes is recorded; what is required is
@@ -962,7 +976,7 @@ function Invoke-DeviceDisableScenario {
         -ArgumentList @('wasapi', '--endpoints', $pairs, '--channels', $Channels, '--duration', 20,
             '--expect-invalidation', '--results', "`"$wasapiJson`"")
     $null = $wasapiProc.Handle
-    Start-Sleep -Seconds 5
+    Wait-SarStreaming $wasapiProc $wasapiLog
 
     $device = Get-PnpDevice -Class MEDIA -PresentOnly -ErrorAction SilentlyContinue |
         Where-Object { $_.HardwareID -contains $hardwareId } | Select-Object -First 1
@@ -979,7 +993,7 @@ function Invoke-DeviceDisableScenario {
             Disable-PnpDevice -InstanceId $device.InstanceId -Confirm:$false -ErrorAction Stop
             $record.disable = 'returned'
         } catch {
-            $record.disable = "refused: $_"
+            $record.disable = "failed: $_"
         }
         $record.disableSeconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
         Start-Sleep -Seconds 5

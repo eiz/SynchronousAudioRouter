@@ -28,7 +28,7 @@ SarAsioWrapper *gActiveWrapper;
 
 static const char kNoInterfaceSelected[] = "No Interface Selected";
 // Channels per direction offered while no hardware interface is selected:
-// a stereo pair, since some hosts (Live, Reason) refuse devices without one.
+// a stereo pair, since some hosts (Live, Reason) won't open a device without one.
 static const long kFakeChannelCount = 2;
 
 SarAsioWrapper::SarAsioWrapper()

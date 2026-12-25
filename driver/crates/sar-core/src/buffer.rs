@@ -23,7 +23,7 @@ pub struct BufferGeometry {
 ///
 /// The size is the larger of the request and
 /// `minimumFrameCount * periodSizeBytes * channels`, rounded up to whole
-/// frames. No step wraps: anything that does not fit is refused.
+/// frames. No step wraps: anything that does not fit fails.
 ///
 /// Errors: `STATUS_INVALID_PARAMETER` if the buffer would be empty (or the
 /// stream has no channels), `STATUS_INSUFFICIENT_RESOURCES` if it cannot fit
@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn too_large_is_refused_not_wrapped() {
+    fn too_large_fails_instead_of_wrapping() {
         let l = layout(1 << 20, 1920, 4, 2);
         assert_eq!(
             stream_buffer_geometry(&l, 2, (1 << 20) + 1),

@@ -174,7 +174,7 @@ impl<S: Send> IrpQueue<S> {
         };
         // SAFETY: the queue is initialised; `raw` is an IRP this driver
         // owns. `request` outlives the call and is only used by
-        // `insert_irp::<S>` during it. If the insert callback refuses, the
+        // `insert_irp::<S>` during it. If the insert callback fails, the
         // routine leaves the IRP untouched and returns its status.
         let status = unsafe {
             IoCsqInsertIrpEx(
