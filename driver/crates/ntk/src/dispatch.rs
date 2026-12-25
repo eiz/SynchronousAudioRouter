@@ -149,7 +149,7 @@ pub trait FileHandler: 'static {
     /// file's `FsContext` stays empty.
     ///
     /// Nothing is ever opened relative to a claimed file: such a create
-    /// request is refused with `STATUS_OBJECT_NAME_NOT_FOUND` before the
+    /// request fails with `STATUS_OBJECT_NAME_NOT_FOUND` before the
     /// handler or the framework sees it, whatever name it carries.
     fn create(device: &DeviceObject) -> Result<Shared<Self::Context>, NtStatus>;
 
@@ -176,7 +176,7 @@ pub trait FileHandler: 'static {
 ///
 /// For every major function except Plug and Play, power and system control,
 /// requests on files that `H` claims are handled here: create, cleanup,
-/// close and device control by `H`, anything else is refused with
+/// close and device control by `H`, anything else fails with
 /// `STATUS_INVALID_DEVICE_REQUEST`. All other requests are forwarded.
 ///
 /// Fails with `STATUS_INSUFFICIENT_RESOURCES`, having installed nothing, if

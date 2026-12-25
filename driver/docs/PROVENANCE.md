@@ -197,7 +197,7 @@ with no web search. No crate source was opened.
 
 ## Files kernel streaming must not be given (section 5)
 
-Still the same engineer and session. Consulted for refusing opens relative to
+Still the same engineer and session. Consulted for failing opens relative to
 a control handle (`SPEC-GAPS.md`, section M), beyond the above:
 
 | Source | What was taken |

@@ -75,7 +75,7 @@ int usage()
         "      unless that process reached --min-peak (default 0.01).\n"
         "  SarTest conformance [--legacy-quirks] [--registry-filter]\n"
         "      Send the control device every request of the driver specification's\n"
-        "      appendix A directly, the refused ones included, and check each\n"
+        "      appendix A directly, the failing ones included, and check each\n"
         "      status; then run a stream on a section whose audio area is not a\n"
         "      multiple of 64 KiB. --legacy-quirks expects what releases up to 0.13\n"
         "      did where the current driver deliberately differs.\n"
@@ -713,7 +713,7 @@ int cmdControlPanel(const Args& args)
 
 // Issues #31 and #54: before a hardware interface is chosen, SAR offered one
 // mono input and one mono output, and DAWs that need a stereo output (Live,
-// Reason) refused to load it, so its control panel couldn't be reached.
+// Reason) would not load it, so its control panel couldn't be reached.
 int cmdNoInterface(const Args& args)
 {
     EndpointLayout layout = EndpointLayout::fromArgs(args);

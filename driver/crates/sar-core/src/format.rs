@@ -310,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn short_formats_are_refused() {
+    fn short_formats_fail() {
         let f = default_format(&EP, 0);
         assert_eq!(accepted_channels(&f[..103], &EP), None);
         assert_eq!(accepted_channels(&f[..64], &EP), None);
@@ -349,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn intersect_refuses_disjoint_ranges() {
+    fn intersect_fails_for_disjoint_ranges() {
         for r in [
             range(2, (16, 16), (48_000, 48_000)),
             range(2, (32, 32), (48_000, 48_000)),
@@ -362,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn intersect_refuses_non_audio_ranges() {
+    fn intersect_fails_for_non_audio_ranges() {
         let r = range(2, (24, 24), (48_000, 48_000));
         // A plain 64-byte KSDATARANGE.
         assert_eq!(intersect(&r[..64], &EP, 0), Err(NtStatus::NO_MATCH));

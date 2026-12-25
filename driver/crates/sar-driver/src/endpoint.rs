@@ -18,8 +18,8 @@
 //!   While they are out, nobody else can touch them; somebody who wants the
 //!   endpoint withdrawn meanwhile takes its owner away and waits for the
 //!   thread that has the factories to notice and delete them.
-//! * A request that is refused for what it says, not for the state of the
-//!   endpoint, is refused before the lock is taken.
+//! * A request that fails for what it says, not for the state of the
+//!   endpoint, fails before the lock is taken.
 #![forbid(unsafe_code)]
 
 use alloc::vec::Vec;
@@ -445,7 +445,7 @@ impl Endpoint {
     /// be created again. Streams and filters that are still open keep
     /// working on the section until their clients close them.
     ///
-    /// In that order: an endpoint that has lost its owner refuses whatever
+    /// In that order: an endpoint that has lost its owner fails whatever
     /// Windows asks of it, and Windows should find it gone by then, not
     /// present and broken. The caller holds the device mutex, for all of
     /// a closing handle's endpoints together (section 14).
@@ -501,7 +501,7 @@ impl Endpoint {
         // Whether the stream can be had at all. Looked at twice: before the
         // register table is mapped, to spare a doomed request the mapping,
         // and again when the stream is taken.
-        let refusal = |state: &EndpointState| {
+        let failure = |state: &EndpointState| {
             if state.owner.is_none() {
                 Some(NtStatus::NOT_FOUND)
             } else if state.stream.is_some() {
@@ -510,7 +510,7 @@ impl Endpoint {
                 None
             }
         };
-        if let Some(status) = refusal(&self.state.lock()) {
+        if let Some(status) = failure(&self.state.lock()) {
             return Err(status);
         }
 
@@ -532,7 +532,7 @@ impl Endpoint {
             .push(self.section.map_registers_into_current_process()?);
 
         let mut state = self.state.lock();
-        if let Some(status) = refusal(&state) {
+        if let Some(status) = failure(&state) {
             // Another open got the stream, or the endpoint was withdrawn,
             // meanwhile. The mapping made for this one is removed again,
             // with the lock released.
@@ -631,7 +631,7 @@ impl Endpoint {
                             IoStatus::SUCCESS
                         }
                         Ok(_) => IoStatus::status(NtStatus::NO_MATCH),
-                        Err(refusal) => refusal,
+                        Err(failure) => failure,
                     }
                 } else {
                     let mask = self.speaker_mask.load(Ordering::Relaxed);
@@ -646,7 +646,7 @@ impl Endpoint {
                     properties::physical_connection(data, pin::TOPOLOGY_BRIDGE, &state.topology_link)
                 }
             }
-            // Not a property of that pin: refused for what the request
+            // Not a property of that pin: it fails for what the request
             // says, without a look at the endpoint (section 14).
             _ => not_found(),
         }
@@ -668,7 +668,7 @@ impl Endpoint {
                     IoStatus::SUCCESS
                 }
                 Ok(_) => IoStatus::status(NtStatus::NOT_SUPPORTED),
-                Err(refusal) => refusal,
+                Err(failure) => failure,
             }
         } else {
             properties::speaker_mask(data, self.speaker_mask.load(Ordering::Relaxed))
@@ -683,16 +683,16 @@ impl Endpoint {
             ids::KSPROPERTY_RTAUDIO_POSITIONREGISTER => self.position_register(pin, data),
             ids::KSPROPERTY_RTAUDIO_HWLATENCY => match self.stream_of(pin) {
                 Ok(_) => properties::hw_latency(data),
-                Err(refusal) => refusal,
+                Err(failure) => failure,
             },
             ids::KSPROPERTY_RTAUDIO_QUERY_NOTIFICATION_SUPPORT => match self.stream_of(pin) {
                 Ok(_) => properties::boolean(data, true),
-                Err(refusal) => refusal,
+                Err(failure) => failure,
             },
             ids::KSPROPERTY_RTAUDIO_REGISTER_NOTIFICATION_EVENT => IoStatus::status(self.register_event(pin, call)),
             // Unregistering, the clock register, packet counts and the
             // presentation position are not implemented (section 8). The
-            // refusal has nothing to do with the state of the endpoint, so
+            // failure has nothing to do with the state of the endpoint, so
             // it is made without the endpoint's lock (section 14): Windows
             // may ask for the presentation position again and again while
             // a stream runs.
@@ -724,7 +724,7 @@ impl Endpoint {
     /// all of them are released (the specification's section 13 notes that
     /// the earlier allocation used to be forgotten and never released).
     fn allocate_buffer(&self, pin: &Pin, call: &PropertyCall<'_>, with_notification: bool, data: &mut [u8]) -> IoStatus {
-        // What the request itself is refused for comes first, without a
+        // What the request itself fails for comes first, without a
         // look at the endpoint.
         let Some(request) = BufferRequest::parse(call.request, with_notification) else {
             return IoStatus::status(NtStatus::INVALID_PARAMETER);
@@ -735,7 +735,7 @@ impl Endpoint {
         }
         let channels = match self.stream_of(pin) {
             Ok((_, channels)) => channels,
-            Err(refusal) => return refusal,
+            Err(failure) => return failure,
         };
         let geometry = match stream_buffer_geometry(self.section.layout(), channels, request.requested_size) {
             Ok(geometry) => geometry,
@@ -834,7 +834,7 @@ impl Endpoint {
             Ok((address, channels)) => {
                 properties::hw_register(data, address, position_accuracy(self.section.layout(), channels))
             }
-            Err(refusal) => refusal,
+            Err(failure) => failure,
         }
     }
 
@@ -845,7 +845,7 @@ impl Endpoint {
         };
         let owner = match self.stream_of(pin) {
             Ok((owner, _)) => owner,
-            Err(refusal) => return refusal.status,
+            Err(failure) => return failure.status,
         };
         // Resolved now, as a handle of the requesting process with that
         // process's own rights, whatever the request says about its origin
@@ -867,7 +867,7 @@ impl Endpoint {
         if let Pushed::NeedsChunk(notification) = offered {
             offered = match NotificationQueue::new_chunk() {
                 Ok(chunk) => owner.with_state(|queue| queue.push(notification, Some(chunk))),
-                Err(status) => Pushed::Refused {
+                Err(status) => Pushed::Failed {
                     status,
                     notification,
                     unused: None,
@@ -884,7 +884,7 @@ impl Endpoint {
                 }
                 NtStatus::SUCCESS
             }
-            Pushed::Refused {
+            Pushed::Failed {
                 status,
                 notification,
                 unused,
@@ -926,7 +926,7 @@ impl Endpoint {
                     properties::physical_connection(data, pin::WAVE_BRIDGE, &state.wave_link)
                 }
             }
-            // Not a property of that pin: refused without a look at the
+            // Not a property of that pin: it fails without a look at the
             // endpoint.
             _ => not_found(),
         }

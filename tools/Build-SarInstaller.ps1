@@ -16,7 +16,7 @@
     -Bin64 needs SarAsio.dll, SarConfigure.exe and SarInstallerActions.dll,
     -Bin32 needs SarAsio.dll, and -DriverDir needs SynchronousAudioRouter.sys,
     .inf and .cat. The driver has to be signed for the machines the MSI is
-    meant for: Windows refuses to install an unsigned driver package.
+    meant for: Windows will not install an unsigned driver package.
 
 .NOTES
     Designed for Windows PowerShell 5.1 and pwsh 7+.

@@ -135,7 +135,7 @@ allocations when it unloads and bugchecks on any that are left, so with
 Verifier on this is where memory leaked by the earlier scenarios shows.
 
 `conformance` sends the control device every request of the driver
-specification's appendix A directly, without SarAsio: each refusal with its
+specification's appendix A directly, without SarAsio: each failure with its
 status (short and misplaced buffers, pointers into read-only, inaccessible
 and kernel memory, values out of range, requests out of order), the layout
 arithmetic, the register record and the notification events, and a stream on
@@ -146,7 +146,7 @@ the current driver deliberately differs (specification, section 13).
 `formats` streams at sample rates, ASIO periods and channel counts the other
 scenarios never use (44.1 to 192 kHz, 64 to 256 frames, 4, 8 and 32
 channels), with a hardware interface whose samples are 32-bit float and one
-whose samples are 24-bit, and with 64 endpoints. SarAsio refuses a period longer than the
+whose samples are 24-bit, and with 64 endpoints. SarAsio does not accept a period longer than the
 audio engine's 10 ms, so nothing longer is tried.
 
 `bursts` runs the clock the way a hardware interface behaves that polls its
@@ -174,7 +174,7 @@ Its log names the seed, and `-FuzzSeed` repeats one. It runs before
 `unload`, so that memory its requests made the driver leak shows there.
 
 `device-disable-in-use` asks Plug and Play to disable the SAR device while a
-host and its clients are streaming. Windows refuses to remove a device that
+host and its clients are streaming. Windows will not remove a device that
 has a handle open, so the device is expected to stay; the scenario records
 which way it went and requires that nothing hangs and that the driver works
 afterwards (`run-after-device-disable`).
@@ -255,7 +255,7 @@ scripts assume they may overwrite the SAR configuration.
    throwaway certificate generated for that build and ships it as
    `testsign.cer`; pass that file as `-CertPath` so the script installs it
    into the Root and TrustedPublisher stores. Without it the non-interactive
-   driver install is refused.
+   driver install fails.
 4. Optionally enable Driver Verifier for the driver, including deadlock
    detection, so a lock-order bug bugchecks with the exact cycle instead of
    hanging: `verifier /flags 0x20 /driver SynchronousAudioRouter.sys`.

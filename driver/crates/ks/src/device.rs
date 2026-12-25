@@ -70,7 +70,7 @@ struct DeviceBlock<D: DeviceHandler> {
 /// and close of any filter on the device would wait for them. They are made
 /// inside this gate instead: each call enters it, and the device's stop
 /// shuts it and so waits, before AVStream frees anything, until the calls
-/// that are under way have returned. Later calls are refused until the
+/// that are under way have returned. Later calls fail until the
 /// device starts again.
 #[derive(Clone)]
 pub(crate) struct FactoryCalls(Shared<Rundown>);

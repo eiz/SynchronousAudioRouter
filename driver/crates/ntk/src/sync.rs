@@ -42,7 +42,7 @@ use crate::alloc_ext::{try_box, Shared};
 /// request.
 ///
 /// A fast mutex cannot be taken twice by one thread: the second attempt
-/// would wait for ever. This type refuses instead. Locking it again on the
+/// would wait for ever. This type does not wait. Locking it again on the
 /// thread that already holds it panics.
 pub struct Mutex<T> {
     // The kernel object lives in its own allocation: a FAST_MUTEX contains

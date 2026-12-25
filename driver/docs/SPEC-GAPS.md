@@ -153,7 +153,7 @@ independently confirmed.
 
 18. **[section 5] Create endpoint with an `id` containing `\` or `/`.** "The
     driver does not check." Kernel streaming / `IoRegisterDeviceInterface`
-    refuse such a reference string and that status is returned. [guess]
+    fail for such a reference string and that status is returned. [guess]
 
 19. **[A.3] Alignment of the output pointer of "set buffer layout".** Stated
     as 4 although the structure contains a 64-bit field; implemented as 4.
@@ -187,7 +187,7 @@ independently confirmed.
 
 23. **[section 8] Minimum channel count of a stream format.** The text says
     "no more channels than the endpoint has"; the pin table says "1 to
-    channelCount". A format with 0 channels is refused (`STATUS_NO_MATCH`);
+    channelCount". A format with 0 channels fails (`STATUS_NO_MATCH`);
     it would also make the frame size zero. [guess]
 
 24. **[section 8] Order of the open checks.** Format mismatch
@@ -197,7 +197,7 @@ independently confirmed.
 25. **[section 8] Opening a stream on a filter of a withdrawn endpoint.**
     The specification covers property requests ("fail as if the endpoint were
     not found") and filter opens ("cannot be opened again") but not a new pin
-    on a filter that is still open. Refused with `STATUS_NOT_FOUND`. [guess]
+    on a filter that is still open. Fails with `STATUS_NOT_FOUND`. [guess]
 
 26. **[A.9] Accuracy of the position register.** `periodSizeBytes` × stream
     channels can exceed 32 bits (2^27 × 32). Saturating multiplication is
@@ -282,13 +282,13 @@ choice, and why it cannot affect existing hosts or Windows:
 
 | Section 13 item | This driver | Why it is compatible |
 |---|---|---|
-| Unknown control requests succeed | Refused with `STATUS_INVALID_DEVICE_REQUEST` (this includes the retired function 5). | The 0.14.0 host issues only the four documented requests; the full rig suite, which drives the real `SarAsio.dll`, passes. A pre-0.14.0 host that still sends function 5 would now see a failure where it used to see a no-op. |
+| Unknown control requests succeed | Fails with `STATUS_INVALID_DEVICE_REQUEST` (this includes the retired function 5). | The 0.14.0 host issues only the four documented requests; the full rig suite, which drives the real `SarAsio.dll`, passes. A pre-0.14.0 host that still sends function 5 would now see a failure where it used to see a no-op. |
 | A second buffer request on one stream forgets the first | Every buffer a stream obtains is tracked; all of them (cells and client mappings) are released when the stream closes. A second request still succeeds and the register record describes the newest buffer, as before. | Identical while the stream is open; only the leak is gone. Windows asks once per stream. |
 | Unregistering a notification event is not implemented | Unchanged (`STATUS_NOT_IMPLEMENTED`). | Implementing it would need a way to take back handles already given to the host. |
 | "Capabilities changed" event declared, never raised | Unchanged. | Part of how the filter looks to Windows. |
 | Volume and mute nodes declared but inert | Unchanged. | Part of how the filter looks to Windows; the driver must not touch samples. |
 | Registry filtering cannot be stopped or handed over | Unchanged. | No request exists for it. |
-| Endpoint indexes are not checked for reuse | A create request whose `index` is already used by a live endpoint of the same control handle is refused with `STATUS_INVALID_PARAMETER`. | "Hosts must not do that"; the real host passes the suite. It also bounds the endpoints per handle at 2,340. |
+| Endpoint indexes are not checked for reuse | A create request whose `index` is already used by a live endpoint of the same control handle fails with `STATUS_INVALID_PARAMETER`. | "Hosts must not do that"; the real host passes the suite. It also bounds the endpoints per handle at 2,340. |
 | A failed reply to "set buffer layout" leaves the layout set | The reply buffer's length and address are checked before anything is created, and if the reply still cannot be written the mapping and the section are discarded: the handle has no layout and the request can be repeated. The status and byte count reported for each failure are those of A.5. | A host that passes a valid buffer sees no difference. |
 | Clients can write the whole register table | Unchanged (inherent in the layout). The driver itself never uses register contents for a memory access; it only reads `generation` back to increment it and to stamp notifications, as A.7 prescribes. | |
 | The section is created with a name | The section has no name. | "Nothing opens it by name." |
@@ -351,7 +351,7 @@ Not exercised by any scenario, so only reasoned about:
   (True when this was written. The test tools now exist as 32-bit builds;
   see section K.)
 - A process restricted to Microsoft-signed images (item 32).
-- Every refusal path of the control interface (bad lengths, bad pointers,
+- Every failure path of the control interface (bad lengths, bad pointers,
   out-of-range parameters), the section 13 choices, a second buffer request,
   more than one process on a stream, event registration with a bad handle.
   Their status values come from unit-tested code in `sar-core`, but the
@@ -665,7 +665,7 @@ exclusive-mode stream.
       kernel handle and looked that handle's value up the way a client's is,
       then stopped on purpose. The client's own handle (0x3F0, in the audio
       engine's process) had been accepted. The kernel handle's value
-      (0xFFFFFFFF80002A5C) was refused with `STATUS_INVALID_HANDLE`, and the
+      (0xFFFFFFFF80002A5C) failed with `STATUS_INVALID_HANDLE`, and the
       current-process pseudo-handle with `STATUS_OBJECT_TYPE_MISMATCH`. That
       is the object manager's answer for "a value that names a kernel
       handle".
@@ -782,8 +782,8 @@ exclusive-mode stream.
 53. **[A.8] Still not settled or not exercised for 32-bit clients.**
 
     - How a 32-bit handle value is widened on the way down is not
-      documented. It does not matter to the lookup (item 47), which refuses
-      a kernel handle's value however it comes about; the refusal was shown
+      documented. It does not matter to the lookup (item 47), which fails for
+      a kernel handle's value however it comes about; the failure was shown
       for such a value in a 64-bit process, not for one sent by a 32-bit
       process.
     - Only the three converted requests of item 48 were seen marked as
@@ -791,7 +791,7 @@ exclusive-mode stream.
       and the unregistration have structures of the same kind) was not
       seen; they are answered `STATUS_NOT_IMPLEMENTED` whatever their mark.
     - A request that really comes from kernel code, with a kernel handle
-      for its event, is now refused. The specification asks for that.
+      for its event, now fails. The specification asks for that.
     - 32-bit clients of other kinds than x86 on x64 (the rig has no other).
     - A kernel streaming property request sent to a control handle never
       reaches the driver from a 32-bit process: it is answered above the
@@ -905,7 +905,7 @@ empty.
       be freed then). Every call that is made without the mutex is made
       inside a gate, Windows' run-down protection, one per device. The
       device's stop, remove and surprise-removal callbacks shut the gate
-      first: that refuses later calls and waits for those under way. A
+      first: that makes later calls fail and waits for those under way. A
       device that starts again opens it.
 
     The gate rests on two things. First, that kernel streaming calls the
@@ -942,7 +942,7 @@ empty.
       factories are deleted. The driver used to take the owner away first,
       which nobody could see while the device mutex kept Windows out. Now
       Windows asks in between, and should find an endpoint gone, not
-      present and refusing everything. For the same reason a closing
+      present and failing everything. For the same reason a closing
       handle's endpoints go on working until their turn comes. What all of
       them are told at the start of the close (memory only) is that they
       are going, so that nothing new is begun on them.
@@ -992,16 +992,16 @@ empty.
       returns, and the one that is publishing goes on until the queue is
       empty.
 
-    Statuses are those of A.5. Where two refusals apply at once the order
+    Statuses are those of A.5. Where two failures apply at once the order
     is: closed, no layout, index in use, a name that does not fit, out of
-    memory, kernel streaming's refusal, closed meanwhile.
+    memory, kernel streaming's failure, closed meanwhile.
 
-59. **[section 14] "Refused without looking at an endpoint's state": which
+59. **[section 14] "Fails without looking at an endpoint's state": which
     requests, and what a request that is wrong twice now gets.** Section 11
     says that every property request on a withdrawn endpoint fails as if the
-    endpoint were not found; section 14 says that some requests are refused
+    endpoint were not found; section 14 says that some requests fail
     without a look at the endpoint, which cannot then know that it has been
-    withdrawn. The second is followed where the two meet. Refused before
+    withdrawn. The second is followed where the two meet. Failing before
     the endpoint's lock is taken, whatever the endpoint's state:
 
     | Request | Status | Before |
@@ -1034,7 +1034,7 @@ empty.
       delivered by the request that was already collecting. Existing hosts
       ask for 32 at a time.
     - A chunk that a collection empties leaves the queue with the batch and
-      is freed after the lock is released; so are a refused event, a chunk
+      is freed after the lock is released; so are an event that was not taken, a chunk
       that turned out not to be needed, and everything nobody collected
       when the queue closes (which is one pointer swap under the lock).
 
@@ -1149,7 +1149,7 @@ empty.
 
     `ExInitializeFastMutex` is an inline function of `wdm.h`; the wrapper
     stores what it stores. A fast mutex cannot be taken twice by one
-    thread (the second attempt waits for ever), so the wrapper's refusal
+    thread (the second attempt waits for ever), so the wrapper's failure
     of recursive locking now works by knowing which thread holds the lock,
     and panics before it would wait.
 
@@ -1234,8 +1234,8 @@ dispatch layer.
 69. **[section 5] Which file a request names.** The layer in front of kernel
     streaming decided by the name of the file a request is for, and passed
     everything else on. A create request names a second file, its parent.
-    Resolved: a create request whose parent is a file the driver claims is
-    refused with `STATUS_OBJECT_NAME_NOT_FOUND` before the driver's handler
+    Resolved: a create request whose parent is a file the driver claims
+    fails with `STATUS_OBJECT_NAME_NOT_FOUND` before the driver's handler
     or kernel streaming sees it, whatever name it carries, a claimed name
     included. A parent is claimed exactly when its name is, like any file.
     **[rig]** Run `cleanroom-rt-rel1-20261113-221937` (`conformance`): both
@@ -1253,7 +1253,7 @@ dispatch layer.
     the same kind. What is documented in the driver's favour: a connection
     request is validated against the pin's "communication requirements"
     (`KsValidateConnectRequest`), and no pin of an endpoint is a source, so
-    a request that names a target should be refused there. What no page
+    a request that names a target should fail there. What no page
     says: whether AVStream offers the clock and allocator properties on
     these pins at all (they do not use the standard transport and have no
     clock), whether kernel streaming checks that a handle it is given is a
@@ -1289,7 +1289,7 @@ dispatch layer.
       request before that is completed, so before the object can be freed
       and its address given to another file. A create that fails, in the
       handler or for want of room in the table, leaves no entry; a request
-      for a claimed file that has no entry is refused with
+      for a claimed file that has no entry fails with
       `STATUS_INVALID_DEVICE_REQUEST`, as one with an empty slot was before.
       [doc] for the quote, the rest reasoned.
     - *The lock.* One fast mutex for the table (section 14), taken by every
@@ -1334,8 +1334,8 @@ dispatch layer.
     failed with `0xC00000F2` (`STATUS_INVALID_PARAMETER_2`); setting a
     pin's master clock, and its allocator, to a control handle failed with
     `STATUS_INVALID_DEVICE_REQUEST`; the control handle created an endpoint
-    afterwards, and the opens of item 69 were refused as before. Which of
-    kernel streaming's checks refused the three requests cannot be seen
+    afterwards, and the opens of item 69 failed as before. Which of
+    kernel streaming's checks failed the three requests cannot be seen
     from user mode, so the run does not settle the point above.
 
 ## N. What the safe API of `ntk` and `ks` promises (no section)
@@ -1379,7 +1379,7 @@ needed.
     `IoQueueWorkItem(Ex)`, "System Worker Threads") says so. [guess]
 
 76. **A registry callback nobody drops.** It is unregistered by the unload
-    routine `ntk::dispatch` installs, so registering is refused with
+    routine `ntk::dispatch` installs, so registering fails with
     `STATUS_NOT_SUPPORTED` without that routine; the driver installs it in
     `DriverEntry`. Not covered: a callback registered and leaked in a
     `DriverEntry` that then fails, for which Windows runs no unload
@@ -1396,7 +1396,7 @@ needed.
     `Irp` in its dispatch routine or a `PendingIrp`), reads the device
     object from the request itself, and lends the device for as long as the
     borrow lasts. Completing a request, or handing it on, consumes it, so
-    the compiler refuses a use of the device after that; a request for no
+    the compiler will not accept a use of the device after that; a request for no
     file (Plug and Play, power) finds no device. (The owner's design, in
     place of a first fix that listed the live devices and made a removal
     wait for everyone who had found one: that was more machinery than the
@@ -1414,7 +1414,7 @@ needed.
     The control handle's close now receives its request for this. [doc]
     for the quotes.
 
-78. **Misuse that is refused, and misuse that stops the machine.**
+78. **Misuse that fails, and misuse that stops the machine.**
     `FilterFactory::delete` with another device's guard panics (a
     programming error with nothing sensible to do instead, as for locking
     a mutex twice). `Pin::connection_format` on a pin declared without
@@ -1441,7 +1441,7 @@ differences from the existing driver or from these notes. What was found
 for each, and what was decided.
 
 79. **[item 74] A wait that is not parked is not marked pending.**
-    `IrpQueue::park_if` hands back a request the insert callback refused
+    `IrpQueue::park_if` hands back a request the insert callback did not take
     and treats it as untouched. Microsoft's pages say only that
     `IoCsqInsertIrpEx` "returns the value that was returned by the driver's
     CsqInsertIrpEx routine". The routine's code (Windows 11, ARM64, kernel
@@ -1478,7 +1478,7 @@ for each, and what was decided.
 83. **[item 58] A publication that fails after its handle has closed**
     completes with kernel streaming's or the registry's failure, not
     `STATUS_FILE_CLOSED`. That is the order of item 58 ("kernel streaming's
-    refusal, closed meanwhile"). Nothing changed.
+    failure, closed meanwhile"). Nothing changed.
 
 84. **[section 3; item 37] The device is not offered for manual
     selection.** The INF has `[ControlFlags]` with `ExcludeFromSelect = *`,
@@ -1491,7 +1491,7 @@ for each, and what was decided.
     accepted on its container size, as sections 8 and A.9 say ("bits per
     sample equal to `sampleSize` × 8"). The reviewer reports that the
     existing driver compared the valid bits instead, so a format of 24
-    valid bits in a 32-bit container, refused there by a layout of 4-byte
+    valid bits in a 32-bit container, which fails there with a layout of 4-byte
     samples, is accepted here. Kept (the owner's decision): the driver does
     not touch sample values, and such samples are whole 32-bit samples to
     the host. Section 8 now says so.

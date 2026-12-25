@@ -94,11 +94,11 @@ pub enum Pushed<E> {
     /// ([`NotificationQueue::new_chunk`]) outside the lock and offer the
     /// event again with it.
     NeedsChunk(Notification<E>),
-    /// Refused: `STATUS_CANCELLED` once the control handle has closed,
+    /// Failed: `STATUS_CANCELLED` once the control handle has closed,
     /// `STATUS_INSUFFICIENT_RESOURCES` if the queue is full. The event and
     /// any chunk come back so that the caller can release them outside the
     /// lock.
-    Refused {
+    Failed {
         status: NtStatus,
         notification: Notification<E>,
         unused: Option<Chunk<E>>,
@@ -198,14 +198,14 @@ impl<E> NotificationQueue<E> {
     /// brought in case the newest one is full.
     pub fn push(&mut self, notification: Notification<E>, spare: Option<Chunk<E>>) -> Pushed<E> {
         if self.closed {
-            return Pushed::Refused {
+            return Pushed::Failed {
                 status: NtStatus::CANCELLED,
                 notification,
                 unused: spare,
             };
         }
         if self.len >= MAX_QUEUED_EVENTS {
-            return Pushed::Refused {
+            return Pushed::Failed {
                 status: NtStatus::INSUFFICIENT_RESOURCES,
                 notification,
                 unused: spare,
@@ -219,7 +219,7 @@ impl<E> NotificationQueue<E> {
             match unused.take() {
                 Some(chunk) if self.chunks.len() < MAX_CHUNKS => self.chunks.push_back(chunk),
                 Some(chunk) => {
-                    return Pushed::Refused {
+                    return Pushed::Failed {
                         status: NtStatus::INSUFFICIENT_RESOURCES,
                         notification,
                         unused: Some(chunk),
@@ -336,9 +336,9 @@ mod tests {
                     Ok(())
                 }
                 Pushed::NeedsChunk(_) => panic!("asked for a chunk twice"),
-                Pushed::Refused { status, notification, .. } => Err((status, notification)),
+                Pushed::Failed { status, notification, .. } => Err((status, notification)),
             },
-            Pushed::Refused { status, notification, unused } => {
+            Pushed::Failed { status, notification, unused } => {
                 assert!(unused.is_none());
                 Err((status, notification))
             }
@@ -380,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn closed_queue_refuses_and_returns_the_event() {
+    fn closed_queue_fails_and_returns_the_event() {
         let mut q = Queue::try_new().unwrap();
         assert!(!q.is_closed());
         assert!(q.close().is_empty());
@@ -391,7 +391,7 @@ mod tests {
         assert!(q.is_empty());
         // A chunk brought along comes back too.
         match q.push(n(9), Some(Queue::new_chunk().unwrap())) {
-            Pushed::Refused { status, unused, .. } => {
+            Pushed::Failed { status, unused, .. } => {
                 assert_eq!(status, NtStatus::CANCELLED);
                 assert!(unused.is_some());
             }

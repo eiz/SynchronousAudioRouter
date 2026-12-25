@@ -250,7 +250,7 @@ bool AsioHost::open()
 
             // The host only copies samples from inputs to outputs, so any
             // type will do as long as every channel has the same one: a host
-            // application refuses a device that mixes them.
+            // application won't open a device that mixes them.
             if (info.sampleType != Int32LSB && info.sampleType != Int24LSB &&
                 info.sampleType != Float32LSB) {
                 logf("Unsupported sample type %ld on %s %ld (%s)",

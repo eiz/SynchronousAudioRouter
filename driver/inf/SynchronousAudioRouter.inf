@@ -37,7 +37,7 @@ DefaultDestDir = 12
 ; 64-bit x64 only. The section is not decorated with a minimum OS build
 ; (NTamd64.10.0...19041): the installer's driver install component (DIFxApp)
 ; does not understand that form and then finds no device in the package. The
-; installer itself refuses to run on anything older than Windows 10 2004.
+; installer itself does not run on anything older than Windows 10 2004.
 [SynchronousAudioRouter.NTamd64]
 %DeviceName% = SAR_Device, SW\{0BCFFA5C-E754-48CF-A783-A64C0DC0BB2C}
 

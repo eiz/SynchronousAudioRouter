@@ -603,7 +603,7 @@ if ($Scenarios -contains 'issues') {
 }
 
 if ($Scenarios -contains 'conformance') {
-    # Every request of the control interface, the refused ones included, sent
+    # Every request of the control interface, the failing ones included, sent
     # to the driver directly; then a stream on a section whose audio area is
     # not a multiple of 64 KiB, which SarAsio never asks for.
     $conformance = @('conformance', '--registry-filter')
@@ -758,7 +758,7 @@ if ($Scenarios -contains 'formats') {
         '--sarasio', "`"$sarAsio`"")
     try {
         foreach ($rate in 44100, 88200, 176400, 192000) {
-            # SarAsio refuses an ASIO buffer longer than the audio engine's
+            # SarAsio does not accept an ASIO buffer longer than the audio engine's
             # 10 ms period, so the clock's period follows the rate.
             $env:SAR_TEST_CLOCK_FRAMES = "$([int]($rate / 100))"
             $summary.scenarios += Invoke-Scenario "rate-$rate" (
@@ -924,7 +924,7 @@ if ($Scenarios -contains 'unload') {
 
 # Asks Plug and Play to disable the SAR device while a host has endpoints and
 # clients are streaming through them, which takes the driver through the
-# query-remove path with everything open. Windows refuses to remove a device
+# query-remove path with everything open. Windows will not remove a device
 # that has a handle open on it, so the expected course is: the audio engine
 # lets go of its streams, the host's control handle vetoes the removal, and
 # the device stays. Whichever way it goes is recorded; what is required is
@@ -979,7 +979,7 @@ function Invoke-DeviceDisableScenario {
             Disable-PnpDevice -InstanceId $device.InstanceId -Confirm:$false -ErrorAction Stop
             $record.disable = 'returned'
         } catch {
-            $record.disable = "refused: $_"
+            $record.disable = "failed: $_"
         }
         $record.disableSeconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
         Start-Sleep -Seconds 5

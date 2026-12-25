@@ -164,7 +164,7 @@ pub fn dispatch(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult {
             let status = start_registry_filter();
             irp.complete(status)
         }
-        // Unknown requests are refused. (The specification lists "unknown
+        // Unknown requests fail. (The specification lists "unknown
         // control requests succeed" as a gap that should be closed.)
         None => irp.complete(NtStatus::INVALID_DEVICE_REQUEST),
     }
@@ -172,8 +172,8 @@ pub fn dispatch(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult {
 
 /// "Set buffer layout": creates the section and fixes the audio format.
 fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
-    if let Err(refusal) = check_input_length(irp.input_length(), LayoutRequest::SIZE) {
-        return irp.complete(refusal);
+    if let Err(failure) = check_input_length(irp.input_length(), LayoutRequest::SIZE) {
+        return irp.complete(failure);
     }
     let raw = match irp.read_user_input::<{ LayoutRequest::SIZE }>(USER_BUFFER_ALIGNMENT) {
         Ok(raw) => raw,
@@ -187,7 +187,7 @@ fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
     // May the layout be set at all? Checked again when it is committed; the
     // lock is not held in between, because the steps there touch the
     // caller's memory and may take a while.
-    let refusal = |state: &ControlState| {
+    let failure = |state: &ControlState| {
         if state.closing {
             Some(NtStatus::FILE_CLOSED)
         } else if state.section.is_some() {
@@ -196,8 +196,8 @@ fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
             None
         }
     };
-    let refused = refusal(&control.state.lock());
-    if let Some(status) = refused {
+    let failed = failure(&control.state.lock());
+    if let Some(status) = failed {
         return irp.complete(status);
     }
 
@@ -205,8 +205,8 @@ fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
     // that cannot be delivered undoes the layout: the request can then be
     // repeated. (The specification lists "a failed reply leaves the layout
     // set" as a gap.)
-    if let Err(refusal) = check_output_length(irp.output_length(), LayoutReply::SIZE) {
-        return irp.complete(refusal);
+    if let Err(failure) = check_output_length(irp.output_length(), LayoutReply::SIZE) {
+        return irp.complete(failure);
     }
     if let Err(status) = irp.probe_user_output(LayoutReply::SIZE, USER_BUFFER_ALIGNMENT) {
         return irp.complete(IoStatus::new(status, LayoutReply::SIZE));
@@ -228,7 +228,7 @@ fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
     }
 
     let mut state = control.state.lock();
-    if let Some(status) = refusal(&state) {
+    if let Some(status) = failure(&state) {
         // The handle closed, or another request set the layout, meanwhile.
         drop(state);
         drop(view);
@@ -243,8 +243,8 @@ fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
 /// "Create endpoint": builds the endpoint's filters now and queues its
 /// publication; the request completes when that is done.
 fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult {
-    if let Err(refusal) = check_input_length(irp.input_length(), EndpointRequest::SIZE) {
-        return irp.complete(refusal);
+    if let Err(failure) = check_input_length(irp.input_length(), EndpointRequest::SIZE) {
+        return irp.complete(failure);
     }
     let raw = match irp.read_user_input::<{ EndpointRequest::SIZE }>(USER_BUFFER_ALIGNMENT) {
         Ok(raw) => raw,
@@ -278,7 +278,7 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     //
     // Two endpoints with one index would share a register record. (The
     // specification lists "indexes are not checked for reuse" as a gap.)
-    let refusal = |state: &ControlState| {
+    let failure = |state: &ControlState| {
         if state.closing {
             Some(NtStatus::FILE_CLOSED)
         } else if state.section.is_none() {
@@ -291,7 +291,7 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     };
     let section = {
         let state = control.state.lock();
-        match refusal(&state) {
+        match failure(&state) {
             Some(status) => Err(status),
             None => state.section.clone().ok_or(NtStatus::INVALID_STATE_TRANSITION),
         }
@@ -309,21 +309,21 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     // That reserves its index, and it lets a close of the handle that comes
     // while the factories are being created see the endpoint and wait for
     // it to be undone.
-    let refused = {
+    let failed = {
         let mut state = control.state.lock();
-        let refused = refusal(&state).or_else(|| {
+        let failed = failure(&state).or_else(|| {
             state
                 .endpoints
                 .try_reserve(1)
                 .is_err()
                 .then_some(NtStatus::INSUFFICIENT_RESOURCES)
         });
-        if refused.is_none() {
+        if failed.is_none() {
             state.endpoints.push(endpoint.clone());
         }
-        refused
+        failed
     };
-    if let Some(status) = refused {
+    if let Some(status) = failed {
         return irp.complete(status);
     }
 
