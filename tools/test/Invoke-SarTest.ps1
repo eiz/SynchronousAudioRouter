@@ -83,6 +83,20 @@ $ErrorActionPreference = 'Stop'
 # disturbed, since the sounds are 16-bit. The user's sound scheme is emptied
 # for the run and put back afterwards.
 $script:soundEvents = @()
+# Waits until a WASAPI client started by this script is streaming, and then
+# long enough for its streams to have started and carried the signal. What
+# is done to the host next has to land while they run, and how long the
+# client takes to get that far varies (finding the endpoints, letting them
+# settle, opening every stream).
+function Wait-SarStreaming([System.Diagnostics.Process]$Process, [string]$Log) {
+    $by = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $by -and -not $Process.HasExited -and
+           -not (Select-String -Path $Log -Pattern 'Streaming on' -Quiet -ErrorAction SilentlyContinue)) {
+        Start-Sleep -Milliseconds 250
+    }
+    Start-Sleep -Seconds 3
+}
+
 function Disable-SystemSounds {
     $apps = Get-Item 'HKCU:\AppEvents\Schemes\Apps' -ErrorAction SilentlyContinue
     if (-not $apps) { return }
@@ -681,7 +695,7 @@ if (-not $SkipKillTest -and $Scenarios -contains 'kill') {
         -ArgumentList @('wasapi', '--endpoints', $count, '--channels', $Channels, '--duration', 15,
             '--expect-invalidation', '--results', "`"$wasapiJson`"")
     $null = $wasapiProc.Handle
-    Start-Sleep -Seconds 5
+    Wait-SarStreaming $wasapiProc $wasapiLog
 
     # A host that already died on its own isn't killed mid-stream.
     $hostAliveAtKill = -not $hostProc.HasExited
@@ -962,7 +976,7 @@ function Invoke-DeviceDisableScenario {
         -ArgumentList @('wasapi', '--endpoints', $pairs, '--channels', $Channels, '--duration', 20,
             '--expect-invalidation', '--results', "`"$wasapiJson`"")
     $null = $wasapiProc.Handle
-    Start-Sleep -Seconds 5
+    Wait-SarStreaming $wasapiProc $wasapiLog
 
     $device = Get-PnpDevice -Class MEDIA -PresentOnly -ErrorAction SilentlyContinue |
         Where-Object { $_.HardwareID -contains $hardwareId } | Select-Object -First 1
