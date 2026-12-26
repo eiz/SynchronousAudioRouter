@@ -286,19 +286,19 @@ jobs:
           vs-version: "[17.0,18.0)"
 
       - name: Download test-signed driver
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sar-driver-x64-testsigned
           path: stage/driver
 
       - name: Download SarAsio (x64)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sar-asio-x64
           path: stage/x64
 
       - name: Download SarAsio (x86)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sar-asio-x86
           path: stage/x86
