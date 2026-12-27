@@ -557,8 +557,26 @@ Property on the node (standard audio property set):
 | Channel configuration, get | The endpoint's current speaker mask |
 | Channel configuration, set | Stores a new speaker mask if it names no more speakers than the endpoint has channels; otherwise `STATUS_NOT_SUPPORTED` |
 
-The speaker mask starts as zero ("direct out", no positions). It is kept per
-endpoint, not per stream, and lasts as long as the endpoint.
+The speaker mask starts as the usual arrangement of speakers for the
+endpoint's `channelCount`, on playback and recording endpoints alike:
+
+| `channelCount` | Starting mask | Speakers |
+|---|---|---|
+| 1 | `0x4` | Front center |
+| 2 | `0x3` | Front left and right |
+| 4 | `0x33` | Front left and right, back left and right |
+| 6 | `0x3F` | 5.1: front left, right and center, low frequency, back left and right |
+| 8 | `0x63F` | 7.1: the same as 6, and side left and right |
+| Any other | 0 | None ("direct out", no positions) |
+
+It is kept per endpoint, not per stream, and lasts as long as the endpoint.
+
+The starting mask matters because Windows gives an endpoint it has not seen
+before the driver's default format, mask included. An application that mixes
+sound itself needs the positions: Chromium plays a mono sound on the first
+channel alone when the mask is zero. For an endpoint Windows already knows, it
+sets the mask it remembers through the channel configuration property. That
+replaces the starting mask, and zero is stored like any other value.
 
 The **default format** is PCM in the extensible wave format at the layout's
 rate and bit depth. Its channel count is the number of speakers in the mask,
@@ -1329,7 +1347,7 @@ Values returned:
 | `PROPOSEDATAFORMAT`, get | Pin 0 only, else `STATUS_NOT_FOUND`. 104 bytes: the default format (below). Buffer of length 0: `STATUS_BUFFER_OVERFLOW`; shorter than 104: `STATUS_BUFFER_TOO_SMALL`; both report 104 |
 | `PROPOSEDATAFORMAT`, set | Pin 0 only. Same length rules. `STATUS_SUCCESS` if the format is audio, PCM, `WAVEFORMATEX` specifier, extensible tag, PCM subformat, the layout's sample rate, bits per sample equal to `sampleSize` × 8 and at most `channelCount` channels; otherwise `STATUS_NO_MATCH` |
 | `PHYSICALCONNECTION` | Pin 1 only, else `STATUS_NOT_FOUND`. `Size` = 12 + path bytes; `Pin` = 0; the topology filter's interface path, zero-terminated. Reports 12 + path bytes + 2. Length rules as above |
-| `CHANNEL_CONFIG` | Node 0 only, else `STATUS_NOT_FOUND`. A 4-byte speaker mask. Buffer shorter than 4: `STATUS_BUFFER_TOO_SMALL` |
+| `CHANNEL_CONFIG` | Node 0 only, else `STATUS_NOT_FOUND`. A 4-byte speaker mask; section 7 gives its starting value. Buffer shorter than 4: `STATUS_BUFFER_TOO_SMALL` |
 | `BUFFER`, `BUFFER_WITH_NOTIFICATION` | Actual buffer size, buffer address in the caller, memory barrier flag false |
 | `POSITIONREGISTER` | Address of the record's `positionRegister` in the caller; width 32; numerator 0; denominator 0; accuracy `periodSizeBytes` × stream channels |
 | `HWLATENCY` | FIFO size 0, chipset delay 0, codec delay 0 |
