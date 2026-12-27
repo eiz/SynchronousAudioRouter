@@ -37,6 +37,40 @@ pub const SPECIFIER_WAVEFORMATEX: GuidBytes = guid(
 /// `WAVE_FORMAT_EXTENSIBLE`.
 pub const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 
+// Speaker positions, the bits of a speaker mask (ksmedia.h)
+pub const SPEAKER_FRONT_LEFT: u32 = 0x1;
+pub const SPEAKER_FRONT_RIGHT: u32 = 0x2;
+pub const SPEAKER_FRONT_CENTER: u32 = 0x4;
+pub const SPEAKER_LOW_FREQUENCY: u32 = 0x8;
+pub const SPEAKER_BACK_LEFT: u32 = 0x10;
+pub const SPEAKER_BACK_RIGHT: u32 = 0x20;
+pub const SPEAKER_SIDE_LEFT: u32 = 0x200;
+pub const SPEAKER_SIDE_RIGHT: u32 = 0x400;
+
+// Arrangements of speakers (ksmedia.h)
+/// No positions.
+pub const KSAUDIO_SPEAKER_DIRECTOUT: u32 = 0;
+pub const KSAUDIO_SPEAKER_MONO: u32 = SPEAKER_FRONT_CENTER;
+pub const KSAUDIO_SPEAKER_STEREO: u32 = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+pub const KSAUDIO_SPEAKER_QUAD: u32 =
+    SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
+pub const KSAUDIO_SPEAKER_5POINT1: u32 = SPEAKER_FRONT_LEFT
+    | SPEAKER_FRONT_RIGHT
+    | SPEAKER_FRONT_CENTER
+    | SPEAKER_LOW_FREQUENCY
+    | SPEAKER_BACK_LEFT
+    | SPEAKER_BACK_RIGHT;
+/// 7.1 with side speakers. `KSAUDIO_SPEAKER_7POINT1` is another arrangement:
+/// it has front left and right of center instead.
+pub const KSAUDIO_SPEAKER_7POINT1_SURROUND: u32 = SPEAKER_FRONT_LEFT
+    | SPEAKER_FRONT_RIGHT
+    | SPEAKER_FRONT_CENTER
+    | SPEAKER_LOW_FREQUENCY
+    | SPEAKER_BACK_LEFT
+    | SPEAKER_BACK_RIGHT
+    | SPEAKER_SIDE_LEFT
+    | SPEAKER_SIDE_RIGHT;
+
 /// Size of `KSDATAFORMAT` / `KSDATARANGE`.
 pub const DATA_FORMAT_SIZE: usize = 64;
 /// Size of `KSDATAFORMAT` + `WAVEFORMATEXTENSIBLE`.
@@ -86,16 +120,16 @@ impl EndpointFormat {
 }
 
 /// The speaker mask an endpoint starts with (section 7): the usual
-/// arrangement of speakers for its channel count, or zero ("direct out", no
-/// positions) for a count that is not listed.
+/// arrangement of speakers for its channel count, or none ("direct out") for
+/// a count that is not listed.
 pub fn starting_speaker_mask(channel_count: u32) -> u32 {
     match channel_count {
-        1 => 0x4,   // front center
-        2 => 0x3,   // front left and right
-        4 => 0x33,  // front left and right, back left and right
-        6 => 0x3F,  // 5.1: front left, right and center, low frequency, back left and right
-        8 => 0x63F, // 7.1: the same as 6, and side left and right
-        _ => 0,
+        1 => KSAUDIO_SPEAKER_MONO,
+        2 => KSAUDIO_SPEAKER_STEREO,
+        4 => KSAUDIO_SPEAKER_QUAD,
+        6 => KSAUDIO_SPEAKER_5POINT1,
+        8 => KSAUDIO_SPEAKER_7POINT1_SURROUND,
+        _ => KSAUDIO_SPEAKER_DIRECTOUT,
     }
 }
 
@@ -397,7 +431,8 @@ mod tests {
         assert!(speaker_mask_allowed(u32::MAX, 32));
     }
 
-    /// The channel counts section 7 lists, and their starting masks.
+    /// The channel counts section 7 lists, and their starting masks, as the
+    /// numbers it gives.
     const LISTED: [(u32, u32); 5] = [(1, 0x4), (2, 0x3), (4, 0x33), (6, 0x3F), (8, 0x63F)];
 
     #[test]

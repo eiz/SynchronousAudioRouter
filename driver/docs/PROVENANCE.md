@@ -298,7 +298,7 @@ says (it started as zero for every endpoint). Consulted for that:
 | `docs/behavior.md`, sections 7 and 8 and Appendix A.9; the introduction, sections 1 and 2, "Create endpoint" in section 5 and sections 12 and 13 for context | The table of starting masks. |
 | `docs/SPEC-GAPS.md` (in part), this file and the driver's own sources | The conventions of the crates and of these notes. |
 | The brief for the task | What the mask used to start as, and which tests to write. Nothing about the existing driver. |
-| WDK 10.0.22621.0 `shared/ksmedia.h` | The `SPEAKER_*` and `KSAUDIO_SPEAKER_*` definitions, to check that the masks in the table name the speakers it lists. They do. |
+| WDK 10.0.22621.0 `shared/ksmedia.h` | The names and values of the `SPEAKER_*` positions and `KSAUDIO_SPEAKER_*` arrangements that `sar-core` defines (`format.rs`), copied by hand. The arrangements come to the masks in the specification's table; the one for 8 channels is `KSAUDIO_SPEAKER_7POINT1_SURROUND`, not `KSAUDIO_SPEAKER_7POINT1`. |
 
 No web page was fetched, no web search was made and no crate source was
 opened. The specification left nothing open for this change, so
@@ -429,3 +429,9 @@ For the session that set the starting speaker mask:
   a file of its own under `<the agent's configuration directory>`, outside
   the workspace. That file was not opened; this file was read again in
   parts from the workspace.
+- When the session was continued, to name the masks by their `ksmedia.h`
+  constants, its context held three more lines the owner had written to the
+  coordinating session. One quotes this driver's own function and one asks
+  about progress. The third mentions that an "old version" hid a bug through
+  a wrong request status, without saying which program or which request. It
+  has no bearing on the speaker mask and nothing was done with it.
