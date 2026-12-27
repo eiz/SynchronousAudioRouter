@@ -565,9 +565,12 @@ endpoint's `channelCount`, on playback and recording endpoints alike:
 | 1 | `0x4` | Front center |
 | 2 | `0x3` | Front left and right |
 | 4 | `0x33` | Front left and right, back left and right |
-| 6 | `0x3F` | 5.1: front left, right and center, low frequency, back left and right |
-| 8 | `0x63F` | 7.1: the same as 6, and side left and right |
+| 6 | `0x60F` | 5.1: front left, right and center, low frequency, side left and right |
+| 8 | `0x63F` | 7.1: the same as 6, and back left and right |
 | Any other | 0 | None ("direct out", no positions) |
+
+For 5.1 and 7.1 these are the arrangements with side speakers. `ksmedia.h`
+calls the older ones without them (`0x3F` and `0xFF`) obsolete.
 
 It is kept per endpoint, not per stream, and lasts as long as the endpoint.
 
