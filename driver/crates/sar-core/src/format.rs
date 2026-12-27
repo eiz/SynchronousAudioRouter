@@ -54,14 +54,16 @@ pub const KSAUDIO_SPEAKER_MONO: u32 = SPEAKER_FRONT_CENTER;
 pub const KSAUDIO_SPEAKER_STEREO: u32 = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
 pub const KSAUDIO_SPEAKER_QUAD: u32 =
     SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
-pub const KSAUDIO_SPEAKER_5POINT1: u32 = SPEAKER_FRONT_LEFT
+/// 5.1 with side speakers. `KSAUDIO_SPEAKER_5POINT1` is the older
+/// arrangement, now obsolete: it has back left and right instead.
+pub const KSAUDIO_SPEAKER_5POINT1_SURROUND: u32 = SPEAKER_FRONT_LEFT
     | SPEAKER_FRONT_RIGHT
     | SPEAKER_FRONT_CENTER
     | SPEAKER_LOW_FREQUENCY
-    | SPEAKER_BACK_LEFT
-    | SPEAKER_BACK_RIGHT;
-/// 7.1 with side speakers. `KSAUDIO_SPEAKER_7POINT1` is another arrangement:
-/// it has front left and right of center instead.
+    | SPEAKER_SIDE_LEFT
+    | SPEAKER_SIDE_RIGHT;
+/// 7.1 with side speakers. `KSAUDIO_SPEAKER_7POINT1` is the older
+/// arrangement, now obsolete: it has front left and right of center instead.
 pub const KSAUDIO_SPEAKER_7POINT1_SURROUND: u32 = SPEAKER_FRONT_LEFT
     | SPEAKER_FRONT_RIGHT
     | SPEAKER_FRONT_CENTER
@@ -127,7 +129,7 @@ pub fn starting_speaker_mask(channel_count: u32) -> u32 {
         1 => KSAUDIO_SPEAKER_MONO,
         2 => KSAUDIO_SPEAKER_STEREO,
         4 => KSAUDIO_SPEAKER_QUAD,
-        6 => KSAUDIO_SPEAKER_5POINT1,
+        6 => KSAUDIO_SPEAKER_5POINT1_SURROUND,
         8 => KSAUDIO_SPEAKER_7POINT1_SURROUND,
         _ => KSAUDIO_SPEAKER_DIRECTOUT,
     }
@@ -433,7 +435,7 @@ mod tests {
 
     /// The channel counts section 7 lists, and their starting masks, as the
     /// numbers it gives.
-    const LISTED: [(u32, u32); 5] = [(1, 0x4), (2, 0x3), (4, 0x33), (6, 0x3F), (8, 0x63F)];
+    const LISTED: [(u32, u32); 5] = [(1, 0x4), (2, 0x3), (4, 0x33), (6, 0x60F), (8, 0x63F)];
 
     #[test]
     fn starting_masks_match_section_7() {

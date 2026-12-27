@@ -298,11 +298,14 @@ says (it started as zero for every endpoint). Consulted for that:
 | `docs/behavior.md`, sections 7 and 8 and Appendix A.9; the introduction, sections 1 and 2, "Create endpoint" in section 5 and sections 12 and 13 for context | The table of starting masks. |
 | `docs/SPEC-GAPS.md` (in part), this file and the driver's own sources | The conventions of the crates and of these notes. |
 | The brief for the task | What the mask used to start as, and which tests to write. Nothing about the existing driver. |
-| WDK 10.0.22621.0 `shared/ksmedia.h` | The names and values of the `SPEAKER_*` positions and `KSAUDIO_SPEAKER_*` arrangements that `sar-core` defines (`format.rs`), copied by hand. The arrangements come to the masks in the specification's table; the one for 8 channels is `KSAUDIO_SPEAKER_7POINT1_SURROUND`, not `KSAUDIO_SPEAKER_7POINT1`. |
+| WDK 10.0.22621.0 `shared/ksmedia.h` | The names and values of the `SPEAKER_*` positions and `KSAUDIO_SPEAKER_*` arrangements that `sar-core` defines (`format.rs`), copied by hand. The arrangements come to the masks in the specification's table; those for 6 and 8 channels are `KSAUDIO_SPEAKER_5POINT1_SURROUND` and `KSAUDIO_SPEAKER_7POINT1_SURROUND`. A comment there calls `KSAUDIO_SPEAKER_5POINT1` and `KSAUDIO_SPEAKER_7POINT1`, which lack side speakers, obsolete. |
 
 No web page was fetched, no web search was made and no crate source was
 opened. The specification left nothing open for this change, so
-`SPEC-GAPS.md` has no item for it.
+`SPEC-GAPS.md` has no item for it. Its mask for 6 channels was first `0x3F`
+(`KSAUDIO_SPEAKER_5POINT1`). The session reported the header's comment, the
+owner chose the current arrangement, and the specification and then the
+driver were changed to `0x60F`.
 
 ## Accidental exposure log
 
@@ -435,3 +438,6 @@ For the session that set the starting speaker mask:
   about progress. The third mentions that an "old version" hid a bug through
   a wrong request status, without saying which program or which request. It
   has no bearing on the speaker mask and nothing was done with it.
+- When it was continued again, for the mask for 6 channels, its context held
+  those three lines once more and one new one: the owner's decision to use
+  the arrangement Microsoft documents as current.
