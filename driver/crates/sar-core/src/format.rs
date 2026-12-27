@@ -85,6 +85,20 @@ impl EndpointFormat {
     }
 }
 
+/// The speaker mask an endpoint starts with (section 7): the usual
+/// arrangement of speakers for its channel count, or zero ("direct out", no
+/// positions) for a count that is not listed.
+pub fn starting_speaker_mask(channel_count: u32) -> u32 {
+    match channel_count {
+        1 => 0x4,   // front center
+        2 => 0x3,   // front left and right
+        4 => 0x33,  // front left and right, back left and right
+        6 => 0x3F,  // 5.1: front left, right and center, low frequency, back left and right
+        8 => 0x63F, // 7.1: the same as 6, and side left and right
+        _ => 0,
+    }
+}
+
 /// Channels of the default format: the number of speakers in the mask, or
 /// the endpoint's channel count when the mask is zero.
 pub fn default_channels(speaker_mask: u32, channel_count: u32) -> u32 {
@@ -223,6 +237,7 @@ impl PinAudioRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::endpoint::{MAX_CHANNELS, MIN_CHANNELS};
 
     const EP: EndpointFormat = EndpointFormat { sample_rate: 48_000, sample_size: 3, channel_count: 6 };
 
@@ -380,6 +395,37 @@ mod tests {
         assert!(speaker_mask_allowed(0x3F, 6));
         assert!(!speaker_mask_allowed(u32::MAX, 31));
         assert!(speaker_mask_allowed(u32::MAX, 32));
+    }
+
+    /// The channel counts section 7 lists, and their starting masks.
+    const LISTED: [(u32, u32); 5] = [(1, 0x4), (2, 0x3), (4, 0x33), (6, 0x3F), (8, 0x63F)];
+
+    #[test]
+    fn starting_masks_match_section_7() {
+        for channels in MIN_CHANNELS..=MAX_CHANNELS {
+            let listed = LISTED.iter().find(|(count, _)| *count == channels);
+            assert_eq!(starting_speaker_mask(channels), listed.map_or(0, |(_, mask)| *mask), "{channels} channels");
+        }
+    }
+
+    #[test]
+    fn starting_masks_could_be_set() {
+        for channels in MIN_CHANNELS..=MAX_CHANNELS {
+            assert!(speaker_mask_allowed(starting_speaker_mask(channels), channels), "{channels} channels");
+        }
+    }
+
+    #[test]
+    fn default_format_of_a_fresh_endpoint() {
+        // Three channels are not listed: all of them, without positions.
+        for (channels, mask) in LISTED.into_iter().chain([(3, 0)]) {
+            let ep = EndpointFormat { channel_count: channels, ..EP };
+            let f = default_format(&ep, starting_speaker_mask(channels));
+            assert_eq!(u32::from(get_u16(&f, 66)), channels);
+            assert_eq!(u32::from(get_u16(&f, 76)), 3 * channels, "block alignment, {channels} channels");
+            assert_eq!(get_u32(&f, 84), mask, "channel mask, {channels} channels");
+            assert_eq!(accepted_channels(&f, &ep), Some(channels));
+        }
     }
 
     #[test]

@@ -287,6 +287,23 @@ The device-wide list of endpoint identities (`SPEC-GAPS.md`, item 57) was
 removed afterwards by the integrator, at the owner's direction: a deletion,
 for which nothing was consulted.
 
+## The starting speaker mask (section 7)
+
+A later session, by an agent working under the same rules who had not worked
+on the driver before, made an endpoint's speaker mask start as section 7 now
+says (it started as zero for every endpoint). Consulted for that:
+
+| Source | What was taken |
+|---|---|
+| `docs/behavior.md`, sections 7 and 8 and Appendix A.9; the introduction, sections 1 and 2, "Create endpoint" in section 5 and sections 12 and 13 for context | The table of starting masks. |
+| `docs/SPEC-GAPS.md` (in part), this file and the driver's own sources | The conventions of the crates and of these notes. |
+| The brief for the task | What the mask used to start as, and which tests to write. Nothing about the existing driver. |
+| WDK 10.0.22621.0 `shared/ksmedia.h` | The `SPEAKER_*` and `KSAUDIO_SPEAKER_*` definitions, to check that the masks in the table name the speakers it lists. They do. |
+
+No web page was fetched, no web search was made and no crate source was
+opened. The specification left nothing open for this change, so
+`SPEC-GAPS.md` has no item for it.
+
 ## Accidental exposure log
 
 - At session start the agent's context contained an automatically attached
@@ -393,3 +410,22 @@ For the session that kept `FsContext` empty:
 - The rig run of that work was started in the background with its output
   redirected into `rig-results/`; the notice naming the tooling's own
   output file under `/tmp/claude-1000/...` was not followed.
+
+For the session that set the starting speaker mask:
+
+- Its context, too, began with an automatically attached git status block
+  for `<the existing repository>`: a branch name, the name of the git user
+  and five commit subject lines. One names the specification change this
+  session implements; the others are about the installer, a test and two
+  merges. None describes how the existing driver is implemented. The block
+  was ignored. Nothing in that directory was read, listed or searched, and
+  no git command was run there. The context also held one line the owner had
+  written to the coordinating session, about which branch to start from.
+- The session's tooling again named the off-limits tree as its working
+  directory. Every shell command began with `cd <the workspace> &&`. A small
+  script that made the edits was kept under the workspace's ignored
+  `driver/target/` directory and deleted after use.
+- The tooling saved the output of one command, which printed this file, to
+  a file of its own under `<the agent's configuration directory>`, outside
+  the workspace. That file was not opened; this file was read again in
+  parts from the workspace.
