@@ -155,15 +155,8 @@
       <Custom Action="CreateDeviceNode" After="CreateDeviceNode.Rollback">
         NOT Installed AND NOT REMOVE
       </Custom>
-      <!-- Not when this version is being removed by an upgrade: the device
-           node stays for the version that replaces it, whose CreateDeviceNode
-           finds it. Windows then has the same device with a new driver. Its
-           endpoints are new ones all the same: the old driver package is
-           uninstalled before the new one is installed, which takes the
-           device's interfaces away, and Windows 11 keeps the old endpoints
-           as records of something no longer present. What happens to the
-           node in an upgrade is decided here, in the version being removed,
-           so this has to be in a release before it can help. -->
+      <!-- Not in an upgrade: the new version reuses the device node. Windows
+           still makes new endpoints. -->
       <Custom Action="RemoveDeviceNode" Before="RemoveFiles">
         REMOVE AND NOT UPGRADINGPRODUCTCODE
       </Custom>
