@@ -4,10 +4,10 @@
 
 The kernel driver of Synchronous Audio Router, written in Rust.
 
-It was written from a behavioral specification, [docs/behavior.md](docs/behavior.md),
-without reference to the C++ driver it replaces. Appendix A of that document
-is the binary interface the driver shares with SAR's user-mode software; the
-user-mode side of the same interface is `SynchronousAudioRouter/sar.h`.
+It was written from a behavioral specification, without reference to the C++
+driver it replaces. The binary interface it shares with SAR's user-mode
+software is defined in `sar-core` for the driver and in
+`SynchronousAudioRouter/sar.h` for user mode.
 
 Unlike the rest of this repository, everything under `driver/` is licensed
 under the MIT license ([LICENSE](LICENSE)).
@@ -52,21 +52,21 @@ and the INF in `./package`.
 
 ## Documents
 
-[docs/behavior.md](docs/behavior.md) says what the driver does, and describes
-its binary interface. It is kept up to date: a change to what the driver does
-changes it too.
-
-What else a change turns up goes here:
+There is no separate description of the driver to keep up to date. What a
+change turns up goes here:
 
 | What | Where |
 |---|---|
+| What the host and the driver have to agree on | A comment in `SynchronousAudioRouter/sar.h` |
 | Why the code has to be the way it is, including what Windows was found to do that Microsoft does not document | A comment at that code |
 | How something was measured, and what was tried and dropped | The commit message or the pull request |
 
-[docs/history](docs/history) is not maintained. It holds the notes from when
-the driver was first written: [SPEC-GAPS.md](docs/history/SPEC-GAPS.md), what
-the specification left open and how each point was settled, and
-[PROVENANCE.md](docs/history/PROVENANCE.md), the sources consulted.
+[docs/history](docs/history) holds the documents from when the driver was
+first written. They are not maintained:
 
-Because of the license, no code goes into `driver/` from the rest of this
-repository or from the C++ driver in its history.
+- [behavior.md](docs/history/behavior.md): the specification. Comments that
+  cite a section ("section 8", "A.5") mean this document. New comments should
+  give the reason itself instead.
+- [SPEC-GAPS.md](docs/history/SPEC-GAPS.md): what the specification left open,
+  and how each point was settled.
+- [PROVENANCE.md](docs/history/PROVENANCE.md): the sources consulted.

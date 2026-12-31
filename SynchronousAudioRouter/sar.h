@@ -24,8 +24,8 @@ extern "C" {
 // The interface between SAR's user-mode software and its kernel driver: the
 // control requests and their structures, and the layout of the register
 // table. The driver has its own definitions of the same things, in
-// driver/crates/sar-core (see driver/docs/behavior.md, appendix A); the two
-// have to agree.
+// driver/crates/sar-core (see driver/docs/history/behavior.md, appendix A);
+// the two have to agree.
 #include <windows.h>
 
 #pragma warning(push)

@@ -164,7 +164,8 @@ pub fn dispatch(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult {
             let status = start_registry_filter();
             irp.complete(status)
         }
-        // Unknown requests fail.
+        // Unknown requests fail. (The specification lists "unknown
+        // control requests succeed" as a gap that should be closed.)
         None => irp.complete(NtStatus::INVALID_DEVICE_REQUEST),
     }
 }
@@ -202,7 +203,8 @@ fn set_buffer_layout(control: &ControlHandle, irp: Irp) -> DispatchResult {
 
     // The reply buffer is checked before anything is created, and a reply
     // that cannot be delivered undoes the layout: the request can then be
-    // repeated.
+    // repeated. (The specification lists "a failed reply leaves the layout
+    // set" as a gap.)
     if let Err(failure) = check_output_length(irp.output_length(), LayoutReply::SIZE) {
         return irp.complete(failure);
     }
@@ -274,7 +276,8 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     // "wait for notification events" above all) are not to be held up by
     // it (section 14).
     //
-    // Two endpoints with one index would share a register record.
+    // Two endpoints with one index would share a register record. (The
+    // specification lists "indexes are not checked for reuse" as a gap.)
     let failure = |state: &ControlState| {
         if state.closing {
             Some(NtStatus::FILE_CLOSED)
