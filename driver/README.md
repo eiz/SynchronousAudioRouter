@@ -52,9 +52,21 @@ and the INF in `./package`.
 
 ## Documents
 
-- [docs/behavior.md](docs/behavior.md): what the driver does, and its binary
-  interface.
-- [docs/SPEC-GAPS.md](docs/SPEC-GAPS.md): what that document left open when
-  the driver was written from it, and how each point was settled.
-- [docs/PROVENANCE.md](docs/PROVENANCE.md): the sources consulted while
-  writing it.
+[docs/behavior.md](docs/behavior.md) says what the driver does, and describes
+its binary interface. It is kept up to date: a change to what the driver does
+changes it too.
+
+What else a change turns up goes here:
+
+| What | Where |
+|---|---|
+| Why the code has to be the way it is, including what Windows was found to do that Microsoft does not document | A comment at that code |
+| How something was measured, and what was tried and dropped | The commit message or the pull request |
+
+[docs/history](docs/history) is not maintained. It holds the notes from when
+the driver was first written: [SPEC-GAPS.md](docs/history/SPEC-GAPS.md), what
+the specification left open and how each point was settled, and
+[PROVENANCE.md](docs/history/PROVENANCE.md), the sources consulted.
+
+Because of the license, no code goes into `driver/` from the rest of this
+repository or from the C++ driver in its history.

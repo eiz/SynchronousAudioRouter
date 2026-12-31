@@ -23,7 +23,7 @@
 namespace SarTest {
 
 // The NTSTATUS values the control interface uses
-// (driver/docs/behavior.md, A.4), and two the I/O manager answers with.
+// (driver/docs/behavior.md, A.4), and one the I/O manager answers with.
 const uint32_t kStatusSuccess = 0x00000000;
 const uint32_t kStatusPending = 0x00000103;
 const uint32_t kStatusDatatypeMisalignment = 0x80000002;

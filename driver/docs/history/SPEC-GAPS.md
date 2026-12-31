@@ -2,6 +2,12 @@
 
 # Specification gaps
 
+> **Not maintained. Do not add to this file.** It records questions settled
+> while the driver was first written, in November 2026, and in the changes up
+> to December 2026. What it says of the driver and of `docs/behavior.md` (now
+> `../behavior.md`) was true at the time and may not be any more. New findings
+> go where the "Documents" section of the driver's `README.md` says.
+
 Questions `docs/behavior.md` did not answer, answered ambiguously, or
 answered wrongly, and how each was resolved. "Source" says where the answer
 came from: Microsoft documentation, a WDK header, reasoning, or the rig.

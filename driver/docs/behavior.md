@@ -16,9 +16,10 @@ interface: every request code, structure offset, status value, descriptor and
 registry value another implementation has to reproduce exactly to be a drop-in
 replacement.
 
-It describes the 0.14.0 development tree as of November 2026, including the
-hardening changes. Where today's behavior looks unintended, the body states
-what happens and section 13 lists it as a known gap.
+It describes the driver as it is now: a change to what the driver does
+changes this document with it. Where today's behavior looks unintended, the
+body states what happens and section 13 lists it as a known gap. Section 13
+also lists what the C++ driver of releases up to 0.13 did differently.
 
 ## Contents
 
@@ -94,7 +95,8 @@ The service is named `SynchronousAudioRouter`, is a kernel driver, and is
 started on demand by Plug and Play when the device starts. The INF pulls in
 the standard kernel streaming registrations (`ks.inf`, `kscaptur.inf`).
 
-The driver requires Windows 10 version 2004 or later.
+The driver requires Windows 10 version 2004 or later. The INF offers the
+device on 64-bit x86 only.
 
 ### Device interfaces
 
@@ -112,9 +114,9 @@ audio categories (section 7). Those exist only while the endpoint does.
 ### Load and unload
 
 On load the driver registers with kernel streaming as a streaming device
-driver and opts in to non-executable pool memory. It builds the fixed list of
-registry redirections used by application routing (section 10) but does not
-start filtering.
+driver. All pool memory it allocates is non-executable. It builds the fixed
+list of registry redirections used by application routing (section 10) but
+does not start filtering.
 
 On unload it stops registry filtering if it was started and releases what it
 holds. Unloading with endpoints in existence is not something the driver
@@ -129,13 +131,15 @@ device description and lets KS own the device object, Plug and Play, power and
 the dispatch of KS requests. Everything Windows audio sees of SAR is a KS
 filter, and all of it is created dynamically.
 
-The driver puts itself in front of KS for four kinds of request on the device:
-open, cleanup, close and device control. For each one it looks at the name the
-file was opened with:
+The driver puts itself in front of KS for every kind of request on the device
+except Plug and Play, power and system control. For each one it looks at the
+name the file was opened with:
 
 - If the name is the control reference string, the request belongs to the
   control interface and the driver handles it itself.
 - Otherwise the request is passed to KS unchanged.
+
+The driver has no fast I/O routines, so no request gets around this check.
 
 So one device object carries two unrelated interfaces: SAR's private control
 interface, and any number of KS filters.
@@ -295,8 +299,12 @@ On success:
   process, and the mapping's address is returned.
 - The section starts zeroed.
 
-A second request on the same control handle fails with
+Once the layout is set, another request on the same control handle fails with
 `STATUS_INVALID_STATE_TRANSITION` and changes nothing.
+
+A request that fails leaves the control handle as it was, and can be made
+again. That includes one whose reply cannot be written to the output buffer:
+no section and no mapping remain.
 
 The audio format is integer PCM. `sampleSize` of 2 means 16-bit samples, 3
 means 24-bit and so on. Every endpoint of this control handle uses this sample
@@ -331,8 +339,9 @@ finished in the order they were made.
 On success the endpoint exists as described in section 7 until the control
 handle is closed. There is no request to remove a single endpoint.
 
-The driver does not check that `index` is unused. Two endpoints with the same
-index would share a register record; hosts must not do that.
+Two endpoints with the same index would share a register record, so a request
+whose `index` another endpoint of the same control handle already has fails
+with `STATUS_INVALID_PARAMETER`.
 
 ### Wait for notification events
 
@@ -382,8 +391,10 @@ requests, from any control handle, fail with `STATUS_RESOURCE_IN_USE`.
 
 ### Anything else
 
-A device control request with an unrecognized code on a control handle
-completes successfully and does nothing.
+A device control request with an unrecognized code on a control handle fails
+with `STATUS_INVALID_DEVICE_REQUEST`. So does any other type of request on
+one (read, write and so on). None of them reaches kernel streaming, which does
+not know the handle.
 
 ## 6. The shared section
 
@@ -405,6 +416,8 @@ than one cell cannot hold any stream's buffer.
 
 The register table is 2,340 records of 28 bytes. Record *n* belongs to the
 endpoint created with `index` *n*.
+
+The section has no name, so no process can open it by one.
 
 ### Who has it mapped
 
@@ -620,8 +633,8 @@ and a range the caller offers, the driver answers with extensible PCM:
   when the mask is zero, reduced to the caller's maximum if that is lower;
 - no speaker positions.
 
-If the ranges do not overlap, or the caller's range is not an audio range, the
-answer is `STATUS_NO_MATCH`.
+If the ranges do not overlap, the caller's range is not an audio range, or its
+maximum is zero channels, the answer is `STATUS_NO_MATCH`.
 
 ## 8. Streams
 
@@ -689,6 +702,11 @@ client is told it need not issue a memory barrier.
 If any later step fails, the cells are returned and the mapping is removed
 before the failure is reported.
 
+A stream is meant to have one buffer, and Windows asks once. If a client asks
+again, it gets another buffer, and the register record describes the newest.
+The earlier ones stay mapped, and their cells stay taken, until the stream
+closes.
+
 ### State changes
 
 The stream moves between the standard KS states (stop, acquire, pause, run).
@@ -703,8 +721,8 @@ The counter in `generation` does not change on state changes.
 
 When the stream is closed the driver updates the register record, removes the
 register-table and buffer mappings from every process that had them for this
-endpoint, returns the buffer's cells, and makes the endpoint available for a
-new stream.
+endpoint, returns the cells of every buffer the stream was given, and makes
+the endpoint available for a new stream.
 
 ## 9. Notification events, end to end
 
@@ -716,7 +734,10 @@ new stream.
    the event itself, not the handle value.
 3. The driver queues the event for the host together with the endpoint's index
    and the stream's current `generation` value. If the host's control handle
-   has already closed, the registration fails with `STATUS_CANCELLED`.
+   has already closed, the registration fails with `STATUS_CANCELLED`. At most
+   18,720 events (8 for each possible endpoint) wait for a host at one time;
+   beyond that a registration fails with `STATUS_INSUFFICIENT_RESOURCES`, so
+   that a client cannot use up kernel memory with events nobody collects.
 4. If a wait request from the host is pending, it is completed empty as a
    wake-up.
 5. The host issues a wait request and receives a handle to the event in its
@@ -843,21 +864,19 @@ killed while clients were streaming.
 | Sample rate | 8,000 to 192,000 Hz |
 | Endpoint id and name | 63 UTF-16 characters each |
 | Streams per endpoint | 1 |
+| Events waiting per control handle | 18,720 (8 × 2,340) |
 | Registry filter altitude | 360000 |
 
 ## 13. Known gaps and quirks
 
-Behavior that exists today and is probably not what a fresh design would
-choose. An implementation written from this document should treat each as a
-decision to make, not a requirement to copy.
+### Of this driver
 
-- **Unknown control requests succeed.** They should fail.
-- **A second buffer request on one stream.** The driver allocates again and
-  forgets the first allocation: its cells stay taken until the control handle
-  closes, and its mapping stays in the client until the client exits. One
-  buffer per stream is the intent.
+Behavior that exists today and is probably not what a fresh design would
+choose.
+
 - **Unregistering a notification event is not implemented.** An event stays
   queued, or in the host's hands, until the stream's generation moves on.
+  Implementing it would need a way to take back handles the host already has.
 - **The "capabilities changed" event is declared but never raised.**
 - **Volume and mute nodes are declared but inert.** The driver does not change
   sample values by design, so they can never work. Whether the topology
@@ -865,25 +884,30 @@ decision to make, not a requirement to copy.
   with and without them has not been tested.
 - **Registry filtering cannot be stopped or handed to another user** short of
   unloading the driver.
-- **Endpoint indexes are not checked for reuse.**
-- **A failed reply to "set buffer layout" leaves the layout set.** If the
-  layout was applied but the output buffer could not be written, the request
-  fails and the section stays mapped, and the request cannot be repeated on
-  that handle.
 - **Clients can write the whole register table.** The host defends against
   that; the layout does not prevent it.
-- **The section is created with a name** (`SynchronousAudioRouter_` and a
-  random GUID, in the global named-object directory). Nothing opens it by
-  name.
-- **Other request types on a control handle** (read, write and so on) are
-  passed to kernel streaming, which does not know the handle.
-- **The INF offers the device on 32-bit x86** although only a 64-bit driver is
-  built.
 - **The shared header declares requests for an unrelated network filter**
   (`SarNdis`). The driver implements none of them.
 - **Nothing limits how much memory control handles lock in total.** Each
   locks its whole section, up to 128 MiB and the register table (sections 6
   and 12), and whoever may open the control interface may open it many times.
+
+### Of releases up to 0.13
+
+What the C++ driver of those releases did where this driver deliberately
+differs. With `-LegacyDriver` the test suite expects the old behavior where it
+checks for one of these.
+
+| Subject | Releases up to 0.13 | Why existing software does not notice |
+|---|---|---|
+| Unrecognized control requests | Succeeded and did nothing. | The host makes only the four documented requests. (A host from before 0.14.0 that sends the retired function 5 does see a failure now.) |
+| "Set buffer layout" whose reply cannot be written | Failed, but the layout stayed set and the section mapped, and the request could not be repeated on that handle. | A host that passes a valid buffer sees no difference. |
+| An `index` already in use | Was not checked: the endpoints shared a register record. | The host gives every endpoint its own. |
+| A second buffer request on one stream | Forgot the first buffer: its cells stayed taken until the control handle closed, and its mapping stayed in the client until the client exited. | The same while the stream is open. |
+| Events waiting for the host | Had no limit. | A host that collects its events stays far below the limit. |
+| The section | Had a name (`SynchronousAudioRouter_` and a random GUID, in the global named-object directory). | Nothing opened it by name. |
+| Other request types on a control handle (read, write and so on) | Were passed to kernel streaming. | Kernel streaming does not know the handle. |
+| The INF | Offered the device on 32-bit x86 as well. | Only a 64-bit driver was built. |
 
 ## 14. How long requests may hold each other up
 
@@ -1015,8 +1039,8 @@ produces.
 | Wait for notification events | `0x0022C00C` | `0x22` | 3 | 0 (buffered) | read and write data |
 | Start registry filter | `0x0022C013` | `0x22` | 4 | 3 (neither) | read and write data |
 
-Function 5 was used by releases before 0.14.0 and is retired. It must not be
-given a new meaning.
+Function 5 was used by releases before 0.14.0 and is retired. It fails like
+any unrecognized code, and must not be given a new meaning.
 
 ### A.3 How buffers are passed
 
@@ -1049,6 +1073,7 @@ alignment requirement.
 | `STATUS_NOT_IMPLEMENTED` | `0xC0000002` | 1 |
 | `STATUS_ACCESS_VIOLATION` | `0xC0000005` | 998 |
 | `STATUS_INVALID_PARAMETER` | `0xC000000D` | 87 |
+| `STATUS_INVALID_DEVICE_REQUEST` | `0xC0000010` | 1 |
 | `STATUS_BUFFER_TOO_SMALL` | `0xC0000023` | 122 |
 | `STATUS_OBJECT_NAME_NOT_FOUND` | `0xC0000034` | 2 |
 | `STATUS_INSUFFICIENT_RESOURCES` | `0xC000009A` | 1450 |
@@ -1072,7 +1097,7 @@ the outcome.
 | Condition | Status | Information | Completion |
 |---|---|---|---|
 | The control handle has started closing | `STATUS_FILE_CLOSED` | 0 | immediate |
-| Unrecognized code | `STATUS_SUCCESS` | 0 | immediate |
+| Unrecognized code | `STATUS_INVALID_DEVICE_REQUEST` | 0 | immediate |
 
 **Set buffer layout** (`0x0022C007`). Always completes immediately.
 
@@ -1081,15 +1106,19 @@ the outcome.
 | Input shorter than 20 bytes | `STATUS_BUFFER_OVERFLOW` | 0 |
 | Input pointer unusable | see A.3 | 0 |
 | A parameter out of range | `STATUS_INVALID_PARAMETER` | 0 |
-| The section cannot be created or mapped | The memory manager's status, or `STATUS_INSUFFICIENT_RESOURCES` | 0 |
-| The handle closed meanwhile | `STATUS_FILE_CLOSED` | 0 |
 | Layout already set on this handle | `STATUS_INVALID_STATE_TRANSITION` | 0 |
 | Output length 0 | `STATUS_BUFFER_OVERFLOW` | 16 |
 | Output shorter than 16 bytes | `STATUS_BUFFER_TOO_SMALL` | 16 |
 | Output pointer unusable | see A.3 | 16 |
+| The section cannot be created, locked or mapped | The memory manager's status, or `STATUS_INSUFFICIENT_RESOURCES` | 0 |
+| The handle closed meanwhile | `STATUS_FILE_CLOSED` | 0 |
 | Otherwise | `STATUS_SUCCESS` | 16 |
 
-In the last four rows the layout has already been applied (section 13).
+Only the last row applies the layout. The output buffer is checked before the
+section is created. If it becomes unusable before the reply is written, the
+request fails as for an unusable output pointer; if another request sets the
+layout meanwhile, it fails as for a layout already set. Either way the section
+is discarded.
 
 Input structure, 20 bytes, alignment 4:
 
@@ -1121,6 +1150,7 @@ low 32 bits; the high 32 are zero.
 | Input pointer unusable | see A.3 | 0 | immediate |
 | `type`, `index` or `channelCount` out of range | `STATUS_INVALID_PARAMETER` | 0 | immediate |
 | No layout set | `STATUS_INVALID_STATE_TRANSITION` | 0 | immediate |
+| Another endpoint of this handle has the same `index` | `STATUS_INVALID_PARAMETER` | 0 | immediate |
 | Out of memory | `STATUS_INSUFFICIENT_RESOURCES` | 0 | immediate |
 | Creating either filter factory fails in kernel streaming | Its status | 0 | immediate |
 | The handle closed meanwhile | `STATUS_FILE_CLOSED` | 0 | immediate |

@@ -32,10 +32,10 @@ use alloc::collections::VecDeque;
 
 use ntstatus::NtStatus;
 
-/// Most events that may wait for the host at one time. The specification
-/// sets no bound; without one a client could grow kernel memory without
-/// limit by registering events the host never collects. Eight per possible
-/// endpoint is far above anything a working host leaves uncollected.
+/// Most events that may wait for the host at one time (section 12). Without
+/// a bound a client could grow kernel memory without limit by registering
+/// events the host never collects. Eight per possible endpoint is far above
+/// anything a working host leaves uncollected.
 pub const MAX_QUEUED_EVENTS: usize = 8 * crate::layout::MAX_ENDPOINTS as usize;
 
 /// Events per chunk.

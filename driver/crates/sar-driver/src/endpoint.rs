@@ -722,8 +722,7 @@ impl Endpoint {
     /// A stream is meant to have one buffer. If a client asks again, the
     /// new buffer becomes the one described by the register record, and the
     /// earlier ones stay mapped and reserved until the stream closes, when
-    /// all of them are released (the specification's section 13 notes that
-    /// the earlier allocation used to be forgotten and never released).
+    /// all of them are released.
     fn allocate_buffer(&self, pin: &Pin, call: &PropertyCall<'_>, with_notification: bool, data: &mut [u8]) -> IoStatus {
         // What the request itself fails for comes first, without a
         // look at the endpoint.
