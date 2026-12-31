@@ -1645,6 +1645,21 @@ void packetCases(Report& report, const std::wstring& path)
     expectPosition("counts the packet that could not be judged", 480 * 7, 888888);
     report.check("  which is 2840", heard == 480 * 7 - 1000 + 480, std::to_string(heard));
 
+    // Started again while the host is writing its record: what the driver
+    // read when the stream stopped still counts.
+    setState(KSSTATE_PAUSE);
+    setState(KSSTATE_ACQUIRE);
+    setState(KSSTATE_STOP);
+    startOver();
+    positions[0].sequence = positions[0].sequence | 1;
+    setState(KSSTATE_ACQUIRE);
+    positions[0].sequence = positions[0].sequence + 1;
+    setState(KSSTATE_PAUSE);
+    setState(KSSTATE_RUN);
+    expectCount("after a start that could not read the record", 0);
+    publish(generation, 1504 + 480 * 9, 999999);
+    expectCount("  and two packets later", 2);
+
     BYTE tooShort[8] = {};
 
     report.check("presentation position into 8 bytes fails",
