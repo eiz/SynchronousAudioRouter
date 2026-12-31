@@ -57,7 +57,7 @@ use sar_core::{
     format::{self, EndpointFormat, PinAudioRange},
     layout::CELL_SIZE,
     notify::{Notification, NotificationQueue, Pushed},
-    presentation::{self, Packets, Write},
+    presentation::{self, Packets, Published, Write},
     properties::{self, BufferRequest},
     registers::{Event, StreamState, GENERATION_RUNNING},
     registry::{InterfaceValue, ValueData, INTERFACE_VALUES, MSEP_SUBKEY_PATH},
@@ -163,6 +163,13 @@ struct Reported {
     late: AtomicU32,
 }
 
+/// How far the host has got with a stream since it was last stopped.
+struct Taken {
+    frames: u64,
+    /// The performance counter when it had taken them.
+    time: u64,
+}
+
 impl Reported {
     fn new(delay: NonZeroU32) -> Self {
         Self {
@@ -188,6 +195,33 @@ impl Reported {
         self.writes.store(0, Ordering::Relaxed);
         self.lost.store(0, Ordering::Relaxed);
         self.heard.store(0, Ordering::Relaxed);
+    }
+
+    /// The packets of the stream's buffer; `None` if it has no buffer yet, or
+    /// one without notifications.
+    fn packets(&self) -> Option<Packets> {
+        Packets::from_word(self.packets.load(Ordering::Relaxed))
+    }
+
+    /// What the host has `published`, as far as it is about this stream.
+    fn taken(&self, published: Published) -> Taken {
+        if published.generation >> 1 == self.counter.load(Ordering::Relaxed) {
+            let base = self.base.load(Ordering::Relaxed);
+            Taken { frames: published.frames.saturating_sub(base), time: published.time }
+        } else {
+            // The host has not taken anything from this stream yet.
+            Taken { frames: 0, time: performance_counter() }
+        }
+    }
+
+    /// The frame that is being heard once the host has taken `frames`. Never
+    /// before one it has returned since the stream was last stopped.
+    fn frame_heard(&self, frames: u64) -> u64 {
+        let lost = self
+            .packets()
+            .map_or(0, |packets| packets.frames_in(self.lost.load(Ordering::Relaxed)));
+        let now = presentation::presented(frames, self.delay.get(), lost);
+        now.max(self.heard.fetch_max(now, Ordering::Relaxed))
     }
 
     /// Windows says it wrote packet `number`. One stream's packets are
@@ -815,9 +849,18 @@ impl Endpoint {
                 Err(failure) => failure,
             },
             ids::KSPROPERTY_RTAUDIO_REGISTER_NOTIFICATION_EVENT => IoStatus::status(self.register_event(pin, call)),
-            ids::KSPROPERTY_RTAUDIO_PACKETCOUNT
-            | ids::KSPROPERTY_RTAUDIO_PRESENTATION_POSITION
-            | ids::KSPROPERTY_RTAUDIO_SETWRITEPACKET => self.packet_request(pin, call, data),
+            ids::KSPROPERTY_RTAUDIO_PACKETCOUNT => match self.packet_count(pin) {
+                Ok(count) => properties::bytes(data, &presentation::packet_count_reply(count)),
+                Err(status) => IoStatus::status(status),
+            },
+            ids::KSPROPERTY_RTAUDIO_PRESENTATION_POSITION => match self.presentation_position(pin) {
+                Ok((frame, time)) => properties::bytes(data, &presentation::presentation_reply(frame, time)),
+                Err(status) => IoStatus::status(status),
+            },
+            ids::KSPROPERTY_RTAUDIO_SETWRITEPACKET => match self.set_write_packet(pin, data) {
+                Ok(()) => IoStatus::SUCCESS,
+                Err(status) => IoStatus::status(status),
+            },
             // Unregistering and the clock register are not implemented
             // (section 8). The failure has nothing to do with the state of
             // the endpoint, so it is made without the endpoint's lock
@@ -826,57 +869,62 @@ impl Endpoint {
         }
     }
 
-    /// The requests Windows makes while it writes a stream in packets
-    /// (section 8, "Reporting a delay"). Not implemented on an endpoint that
-    /// reports no delay.
-    ///
-    /// The audio engine's real-time thread makes one for every packet, so
-    /// nothing here takes a lock, allocates or waits (section 14).
-    fn packet_request(&self, pin: &Pin, call: &PropertyCall<'_>, data: &mut [u8]) -> IoStatus {
-        let Some(reported) = &self.reported else {
-            return IoStatus::status(NtStatus::NOT_IMPLEMENTED);
-        };
-        if self.disowned.load(Ordering::Acquire) || reported.pin_key.load(Ordering::Acquire) != pin.key() {
-            return not_found();
-        }
-        let Some(published) = self.section.published_position(self.index) else {
-            // The host was stopped in the middle of publishing: there is no
-            // audio either.
-            return IoStatus::status(NtStatus::DEVICE_NOT_READY);
-        };
-        let ours = published.generation >> 1 == reported.counter.load(Ordering::Relaxed);
-        let (frames, time) = if ours {
-            let base = reported.base.load(Ordering::Relaxed);
-            (published.frames.saturating_sub(base), published.time)
-        } else {
-            // The host has not taken anything from this stream yet.
-            (0, performance_counter())
-        };
-        let packets = Packets::from_word(reported.packets.load(Ordering::Relaxed));
-        if call.id == ids::KSPROPERTY_RTAUDIO_PRESENTATION_POSITION {
-            let lost = packets.map_or(0, |packets| packets.frames_in(reported.lost.load(Ordering::Relaxed)));
-            let now = presentation::presented(frames, reported.delay.get(), lost);
-            let before = reported.heard.fetch_max(now, Ordering::Relaxed);
-            return properties::bytes(data, &presentation::presentation_reply(now.max(before), time));
-        }
-        let Some(packets) = packets else {
-            return IoStatus::status(NtStatus::NOT_SUPPORTED);
-        };
-        if call.id == ids::KSPROPERTY_RTAUDIO_PACKETCOUNT {
-            return properties::bytes(data, &presentation::packet_count_reply(packets.completed(frames)));
-        }
-        let Some(number) = presentation::written_packet(data) else {
-            return IoStatus::status(NtStatus::INVALID_PARAMETER);
-        };
+    // The three requests Windows makes while it writes a stream in packets
+    // (section 8, "Reporting a delay"). The audio engine's real-time thread
+    // makes one for every packet, so nothing they do takes a lock, allocates
+    // or waits (section 14).
+
+    /// "Packet count": the packets the host has taken completely.
+    fn packet_count(&self, pin: &Pin) -> Result<u32, NtStatus> {
+        let reported = self.reported_stream(pin)?;
+        let taken = self.taken(reported)?;
+        let packets = reported.packets().ok_or(NtStatus::NOT_SUPPORTED)?;
+        Ok(packets.completed(taken.frames))
+    }
+
+    /// "Presentation position": the frame that is being heard, and the
+    /// performance counter's value that goes with it.
+    fn presentation_position(&self, pin: &Pin) -> Result<(u64, u64), NtStatus> {
+        let reported = self.reported_stream(pin)?;
+        let taken = self.taken(reported)?;
+        Ok((reported.frame_heard(taken.frames), taken.time))
+    }
+
+    /// "Set write packet": Windows has written the packet that `value` names.
+    /// Fails if that was too late, or too early.
+    fn set_write_packet(&self, pin: &Pin, value: &[u8]) -> Result<(), NtStatus> {
+        let reported = self.reported_stream(pin)?;
+        let taken = self.taken(reported)?;
+        let packets = reported.packets().ok_or(NtStatus::NOT_SUPPORTED)?;
+        let number = presentation::written_packet(value).ok_or(NtStatus::INVALID_PARAMETER)?;
         reported.count_write(number, &packets, self.section.layout().sample_rate);
-        match packets.check_write(number, frames, reported.running.load(Ordering::Acquire)) {
-            Ok(()) => IoStatus::SUCCESS,
-            Err(status) => {
-                let late = reported.late.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                self.section.write_late_packets(self.index, late);
-                IoStatus::status(status)
-            }
+        let written = packets.check_write(number, taken.frames, reported.running.load(Ordering::Acquire));
+        if written.is_err() {
+            let late = reported.late.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            self.section.write_late_packets(self.index, late);
         }
+        written
+    }
+
+    /// The stream `pin` has, on an endpoint that reports a delay.
+    /// `STATUS_NOT_IMPLEMENTED` on any other endpoint, `STATUS_NOT_FOUND` if
+    /// the endpoint has been withdrawn or `pin` does not have its stream.
+    fn reported_stream(&self, pin: &Pin) -> Result<&Reported, NtStatus> {
+        let reported = self.reported.as_ref().ok_or(NtStatus::NOT_IMPLEMENTED)?;
+        if self.disowned.load(Ordering::Acquire) || reported.pin_key.load(Ordering::Acquire) != pin.key() {
+            return Err(NtStatus::NOT_FOUND);
+        }
+        Ok(reported)
+    }
+
+    /// How far the host has got with that stream. `STATUS_DEVICE_NOT_READY`
+    /// if it was stopped in the middle of publishing that: there is no audio
+    /// either.
+    fn taken(&self, reported: &Reported) -> Result<Taken, NtStatus> {
+        self.section
+            .published_position(self.index)
+            .map(|published| reported.taken(published))
+            .ok_or(NtStatus::DEVICE_NOT_READY)
     }
 
     /// What a WaveRT request has to know of the stream it was made on: the
