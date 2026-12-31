@@ -717,11 +717,10 @@ impl Endpoint {
         // Still allowed on a withdrawn endpoint: the stream "can still
         // change state and be closed".
         if state.owns_stream(pin) {
-            let record = self
-                .section
-                .update_record(self.index, Event::StateChanged { from, to });
+            let event = Event::StateChanged { from, to };
+            let record = self.section.update_record(self.index, event);
             if let Some(reported) = &self.reported {
-                if (to == StreamState::Stop) != (from == StreamState::Stop) {
+                if event.resets_position() {
                     // The position starts again from zero, as the position
                     // register does.
                     let counter = reported.counter.load(Ordering::Relaxed);

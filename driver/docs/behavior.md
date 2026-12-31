@@ -1354,12 +1354,13 @@ never covers the position table.
 - `positionRegister` is a byte offset into the buffer, below `bufferSize`.
 
 Each driver update is a read of the whole record followed by a write of
-`positionRegister`, `bufferOffset`, `bufferSize`, `notificationCount` and
-`activeChannelCount`, then a memory barrier, then one atomic store of
-`generation`. `latePackets` is not part of it: it is stored by itself, with no
-lock held. Because the update is a
-read followed by a write, a position the host stores in between can be
-overwritten with the value the driver read.
+`bufferOffset`, `bufferSize`, `notificationCount` and `activeChannelCount`,
+then a memory barrier, then one atomic store of `generation`.
+`positionRegister` is written, before the others, only when the stream enters
+or leaves the stopped state, and then it is set to 0. At any other time the
+host may be storing its next position, which must not be put back to the one
+the driver read. `latePackets` is not part of the update: it is stored by
+itself, with no lock held.
 
 ### A.8 Notification events
 

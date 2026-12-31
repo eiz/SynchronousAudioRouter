@@ -63,6 +63,14 @@ pub enum Event {
     StreamClosed,
 }
 
+impl Event {
+    /// Whether the stream's position starts again from zero: when it enters
+    /// or leaves the stopped state.
+    pub fn resets_position(self) -> bool {
+        matches!(self, Self::StateChanged { from, to } if (to == StreamState::Stop) != (from == StreamState::Stop))
+    }
+}
+
 impl Record {
     fn bump_counter(generation: u32) -> u32 {
         // generation = counter * 2 + running bit; the counter is 31 bits and
@@ -72,6 +80,9 @@ impl Record {
 
     /// The record after `event`.
     pub fn after(mut self, event: Event) -> Self {
+        if event.resets_position() {
+            self.position = 0;
+        }
         match event {
             Event::StreamOpened { channels } => {
                 self.active_channel_count = channels;
@@ -87,10 +98,6 @@ impl Record {
                     self.generation |= GENERATION_RUNNING;
                 } else if from == StreamState::Run {
                     self.generation &= !GENERATION_RUNNING;
-                }
-                if (to == StreamState::Stop) != (from == StreamState::Stop) {
-                    // Entering or leaving the stopped state.
-                    self.position = 0;
                 }
             }
             Event::StreamClosed => {
@@ -132,15 +139,21 @@ pub fn read_record<T: RegisterTable + ?Sized>(table: &T, index: u32) -> Record {
 }
 
 /// Applies `event` to record `index` the way A.7 prescribes: read the whole
-/// record, write the five other fields, then a barrier and one atomic store
-/// of `generation`. Returns the record as written.
+/// record, write the other fields, then a barrier and one atomic store of
+/// `generation`. Returns the new record.
+///
+/// The position is the host's, and it may store the next one at any moment
+/// while a stream runs. So it is written only when it is reset, and never
+/// put back as it was read.
 ///
 /// `index` must be below the number of records (2,340); the caller validates
 /// it when the endpoint is created.
 pub fn update_record<T: RegisterTable + ?Sized>(table: &T, index: u32, event: Event) -> Record {
     let base = record_offset(index);
     let new = read_record(table, index).after(event);
-    table.write(base + offset::POSITION, new.position);
+    if event.resets_position() {
+        table.write(base + offset::POSITION, new.position);
+    }
     table.write(base + offset::BUFFER_OFFSET, new.buffer_offset);
     table.write(base + offset::BUFFER_SIZE, new.buffer_size);
     table.write(base + offset::NOTIFICATION_COUNT, new.notification_count);
@@ -250,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn update_order_is_read_all_write_five_publish_generation() {
+    fn update_order_is_read_all_write_four_publish_generation() {
         let table = Mock::new(4);
         // Record 2 has a count of late packets, which must survive.
         table.words.borrow_mut()[2 * 7 + 2] = 0xAAAA_AAAA;
@@ -267,7 +280,6 @@ mod tests {
                 ("read", base + 16),
                 ("read", base + 20),
                 ("read", base + 24),
-                ("write", base + 4),
                 ("write", base + 12),
                 ("write", base + 16),
                 ("write", base + 20),
@@ -282,6 +294,28 @@ mod tests {
         // Other records untouched.
         assert!(words[..14].iter().all(|w| *w == 0));
         assert!(words[21..].iter().all(|w| *w == 0));
+    }
+
+    #[test]
+    fn the_position_is_written_only_when_it_is_reset() {
+        use StreamState::{Acquire, Pause, Run, Stop};
+        let writes_position = |event: Event| {
+            let table = Mock::new(4);
+            table.words.borrow_mut()[7 + 1] = 1920;
+            update_record(&table, 1, event);
+            let written = table.log.borrow().contains(&("write", 28 + offset::POSITION));
+            assert_eq!(table.words.borrow()[7 + 1], if written { 0 } else { 1920 }, "{event:?}");
+            written
+        };
+        for (from, to) in [(Stop, Acquire), (Acquire, Stop), (Run, Stop), (Stop, Run)] {
+            assert!(writes_position(Event::StateChanged { from, to }), "{from:?} to {to:?}");
+        }
+        for (from, to) in [(Acquire, Pause), (Pause, Run), (Run, Pause), (Pause, Acquire), (Stop, Stop)] {
+            assert!(!writes_position(Event::StateChanged { from, to }), "{from:?} to {to:?}");
+        }
+        assert!(!writes_position(Event::StreamOpened { channels: 2 }));
+        assert!(!writes_position(Event::BufferAllocated { offset: 0, size: 3840, notification_count: 2 }));
+        assert!(!writes_position(Event::StreamClosed));
     }
 
     #[test]
