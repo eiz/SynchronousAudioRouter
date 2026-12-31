@@ -1635,6 +1635,16 @@ void packetCases(Report& report, const std::wstring& path)
     expectPosition("allows for numbers left out", 480 * 6, 777777);
     report.check("  which is 1880", heard == 480 * 6 - 1000, std::to_string(heard));
 
+    // A packet the driver can't judge, because the host is writing its
+    // record, has been produced all the same. Windows writes the number
+    // again, with new audio, and the first is lost.
+    positions[0].sequence = positions[0].sequence | 1;
+    report.spec("write packet 8 while the host is writing", write(8), 0xC00000A3);
+    publish(generation, 1504 + 480 * 7, 888888);
+    report.spec("write packet 8 again", write(8), kStatusSuccess);
+    expectPosition("counts the packet that could not be judged", 480 * 7, 888888);
+    report.check("  which is 2840", heard == 480 * 7 - 1000 + 480, std::to_string(heard));
+
     BYTE tooShort[8] = {};
 
     report.check("presentation position into 8 bytes fails",

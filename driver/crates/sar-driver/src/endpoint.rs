@@ -895,10 +895,12 @@ impl Endpoint {
     /// Fails if that was too late, or too early.
     fn set_write_packet(&self, pin: &Pin, value: &[u8]) -> Result<(), NtStatus> {
         let reported = self.reported_stream(pin)?;
-        let taken = self.taken(reported)?;
         let packets = reported.packets().ok_or(NtStatus::NOT_SUPPORTED)?;
         let number = presentation::written_packet(value).ok_or(NtStatus::INVALID_PARAMETER)?;
+        // Before the host's position, which it may not be possible to read:
+        // Windows has produced a packet of audio whatever the answer is.
         reported.count_write(number, &packets, self.section.layout().sample_rate);
+        let taken = self.taken(reported)?;
         let written = packets.check_write(number, taken.frames, reported.running.load(Ordering::Acquire));
         if written.is_err() {
             let late = reported.late.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
