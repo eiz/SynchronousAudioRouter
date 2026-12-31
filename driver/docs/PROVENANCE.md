@@ -58,7 +58,8 @@ code copied except as noted):
 
 No code was taken from `microsoft/Windows-driver-samples`,
 `microsoft/Windows-rust-driver-samples` or `microsoft/windows-drivers-rs`
-beyond the crates above; those repositories were not opened.
+beyond the crates above. Those repositories were not opened, with one later
+exception: see "Reporting a delay" below.
 
 ## Microsoft documentation (learn.microsoft.com)
 
@@ -286,6 +287,30 @@ INF's `[ControlFlags]` section and these notes. Consulted:
 The device-wide list of endpoint identities (`SPEC-GAPS.md`, item 57) was
 removed afterwards by the integrator, at the owner's direction: a deletion,
 for which nothing was consulted.
+
+## Reporting a delay (sections 6 and 8, A.12)
+
+This change was made in the repository itself, by a session that worked on
+both sides of the interface: the specification and this driver, and SarAsio
+and the test programs. It had SarAsio's user-mode sources (GPL) open for
+that. It did not open the C++ driver this one replaced, in the working tree
+or in the repository's history.
+
+| Source | What was taken |
+|---|---|
+| Issue 174 of the repository | The wish, and the observation that a hardware latency of 10 ms and more keeps streams from opening. |
+| `.../audio/ksproperty-rtaudio-presentation-position`, `.../audio/ksproperty-rtaudio-packetcount`, `.../ddi/ksmedia/ns-ksmedia-ksaudio_presentation_position` | What the two properties return, in which units, and that packets are counted from 0 at the start of the stream and the count is reset by the stopped state. |
+| `.../ddi/portcls/nf-portcls-iminiportwavertoutputstream-setwritepacket`, `...-getoutputstreampresentationposition` | When a packet is late and when it has no room, the two failure statuses, and that a packet is the buffer's size divided by the notification count. They describe the interface of PortCls miniports, which this driver is not; PortCls answers the same properties through it. |
+| `.../ddi/ksmedia/ns-ksmedia-ksrtaudio_hwlatency`, `.../audio/ksproperty-rtaudio-positionregister`, `.../audio/stream-latency-during-playback`, `.../audio/low-latency-audio` | What hardware latency and the position register are documented to mean. |
+| `.../ddi/ntifs/nf-ntifs-kequeryperformancecounter` | That it may be called at any IRQL. |
+| WDK 10.0.28000.0 `shared/ksmedia.h`, `shared/ntstatus.h` | The property's number, `KSRTAUDIO_SETWRITEPACKET_INFO`, the status values. |
+| `audio/simpleaudiosample/Source/Main/minwavertstream.cpp` of `microsoft/Windows-driver-samples` | Opened before this change was thought of, to see how the reporter's experiment differed from this driver. Read: its position arithmetic (`UpdatePosition`, `GetPresentationPosition`), and that it has no position register and reports no hardware latency. Its handling of packets (`SetWritePacket`, `GetPacketCount`) was not read. No code was taken. |
+| A search engine's excerpt of a post to the wdmaudiodev mailing list | A hint that Windows treats streams with and without packets differently. The post itself could not be opened; what the driver relies on was measured. |
+
+That Windows asks for the presentation position, and streams in packets,
+exactly when the pin declares "set write packet", and what it does with a
+hardware latency, was found with throwaway builds of this driver on the test
+rig: `SPEC-GAPS.md`, section P.
 
 ## Accidental exposure log
 

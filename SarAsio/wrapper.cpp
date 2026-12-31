@@ -93,6 +93,17 @@ AsioStatus SarAsioWrapper::start()
         return AsioStatus::OK;
     }
 
+    long inputLatency = 0, outputLatency = 0;
+
+    // The buffers exist by now, which is when a driver knows its latencies.
+    if (_innerDriver->getLatencies(&inputLatency, &outputLatency) !=
+        AsioStatus::OK) {
+
+        LOG(WARNING) << "The hardware interface doesn't say what its latency is.";
+        outputLatency = 0;
+    }
+
+    _bufferConfig.outputLatency = (int)outputLatency;
     _sar = std::make_shared<SarClient>(_config, _bufferConfig);
 
     if (!_sar->start()) {

@@ -18,7 +18,7 @@
 //! Windows answers by stopping the system (a bugcheck), not by corrupting
 //! memory, and the type system here does not model IRQL. The few items that
 //! may be used at `DISPATCH_LEVEL` say so ([`sync::SpinLock`],
-//! [`csq::IrpQueue`] state closures, [`alloc_ext`]). Every driver entry point
+//! [`csq::IrpQueue`] state closures, [`alloc_ext`], [`time`]). Every driver entry point
 //! that reaches this crate runs at `PASSIVE_LEVEL`.
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -38,6 +38,7 @@ pub mod section;
 pub mod security;
 pub mod string;
 pub mod sync;
+pub mod time;
 pub mod work;
 
 pub use ntstatus::{IoStatus, NtStatus};

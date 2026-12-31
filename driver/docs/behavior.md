@@ -80,6 +80,9 @@ rule: no feature of the driver may read or change sample values.
   endpoint.
 - **Period.** The amount of audio the host processes per cycle.
 - **Frame.** One sample for every channel of a stream.
+- **Packet.** Half of a stream's buffer, or all of it if the client asked for
+  one notification per pass. Only streams that report a delay (section 8)
+  have packets.
 
 ## 3. Footprint on the system
 
@@ -185,6 +188,10 @@ Three things, all set up by the driver and then used without it:
 - the **notification events**, created by clients and delivered to the host
   through a queue on the control interface.
 
+An endpoint that reports a delay (section 8) is the exception: there the
+driver is also used while a stream runs, because Windows asks it about every
+packet it writes.
+
 ## 5. The control interface
 
 ### Opening and access
@@ -288,9 +295,9 @@ hold:
 On success:
 
 - The audio area is `bufferSize` rounded up to a whole number of memory pages.
-- The section is the audio area followed by one cell for the register table.
-  `registerBase` is therefore the size of the audio area, and `actualSize` is
-  `registerBase` plus 65,536.
+- The section is the audio area followed by one cell for the register table
+  and one for the position table. `registerBase` is therefore the size of the
+  audio area, and `actualSize` is `registerBase` plus 131,072.
 - The whole section is mapped, readable and writable, into the calling
   process, and the mapping's address is returned.
 - The section starts zeroed.
@@ -308,7 +315,7 @@ Creates one endpoint and makes it visible to Windows. The buffer layout must
 have been set first; otherwise the request fails with
 `STATUS_INVALID_STATE_TRANSITION`.
 
-Input (268 bytes), no output:
+Input (272 bytes), no output:
 
 | Field | Size | Meaning |
 |---|---|---|
@@ -317,10 +324,15 @@ Input (268 bytes), no output:
 | `channelCount` | 4 | Number of channels |
 | `id` | 128 | Identifier, UTF-16, up to 63 characters and a terminator |
 | `name` | 128 | Display name, UTF-16, up to 63 characters and a terminator |
+| `presentationDelay` | 4 | Frames between the host's taking audio and its being heard, or 0 |
 
 The request fails with `STATUS_INVALID_PARAMETER` unless `type` is 1 or
 2, `index` is below 2,340, and `channelCount` is between 1 and 32. The driver
 treats character 64 of `id` and `name` as a terminator whatever it holds.
+
+If `presentationDelay` is not zero the endpoint reports a delay (section 8).
+It has to be zero for a recording endpoint, and at most 1,920,000 (ten seconds
+at 192 kHz); otherwise the request fails with `STATUS_INVALID_PARAMETER`.
 
 The request completes asynchronously. The caller sees it as pending until the
 endpoint's device interfaces have been set up and switched on, and then it
@@ -390,9 +402,9 @@ completes successfully and does nothing.
 ### Layout
 
 ```
-offset 0                                registerBase        registerBase + 65536
-|---------------- audio area ----------------|---- register table ----|
-   cell 0 | cell 1 | cell 2 | ...                one record per endpoint
+offset 0                              registerBase       + 65536            + 131072
+|--------------- audio area ---------------|- register table -|- position table -|
+   cell 0 | cell 1 | cell 2 | ...              one record per endpoint in each
 ```
 
 The audio area is divided into cells of 65,536 bytes. A stream's buffer
@@ -403,8 +415,9 @@ Only whole cells can be handed out. If the audio area is not a multiple of the
 cell size, the remainder at its end is never used, and an audio area smaller
 than one cell cannot hold any stream's buffer.
 
-The register table is 2,340 records of 28 bytes. Record *n* belongs to the
-endpoint created with `index` *n*.
+The register table is 2,340 records of 28 bytes, and the position table 2,340
+records of 24. Record *n* of each belongs to the endpoint created with `index`
+*n*.
 
 ### Who has it mapped
 
@@ -413,6 +426,8 @@ endpoint created with `index` *n*.
 - A client process has the register table mapped while it has a stream open on
   any endpoint of that section, and additionally the cells of its own stream's
   buffer once it has asked for the buffer.
+
+The position table is mapped into the host only.
 
 Both mappings are readable and writable. A client can therefore write to any
 endpoint's register record, not only its own. Nothing read from the register
@@ -449,7 +464,7 @@ working set itself.
 |---|---|---|---|
 | `generation` | 4 | driver | Bit 0: the stream is running. Bits 1 to 31: a counter that changes whenever the stream changes |
 | `positionRegister` | 4 | host; driver resets it | The host's position in the stream's buffer, in bytes |
-| reserved | 4 | nobody | Unused |
+| `latePackets` | 4 | driver | How many packets clients have written at the wrong time since the endpoint was created (section 8) |
 | `bufferOffset` | 4 | driver | Where the stream's buffer starts, in bytes from the start of the section |
 | `bufferSize` | 4 | driver | Size of the stream's buffer in bytes |
 | `notificationCount` | 4 | driver | How many notifications per pass of the buffer the client asked for |
@@ -465,9 +480,10 @@ working set itself.
 | Stream stops running | Running bit clear |
 | Stream enters or leaves the stopped state | `positionRegister` set to 0 |
 | Stream closed | Counter goes up by one, running bit clear |
+| A packet written at the wrong time | `latePackets` goes up by one; nothing else changes |
 
-Whenever the driver updates a record it writes the other fields first and
-`generation` last, as a single atomic store. A reader that sees the same
+Whenever the driver updates a record, other than counting a late packet, it
+writes the other fields first and `generation` last, as a single atomic store. A reader that sees the same
 `generation` before and after reading the other fields has a consistent set.
 
 ### What the host is expected to do
@@ -484,6 +500,34 @@ again; if it changed, the stream was replaced mid-copy and the data is
 discarded. Otherwise it advances `positionRegister` by one period, and signals
 the stream's notification event when the position crosses the end of the
 buffer, and also when it crosses the middle if `notificationCount` is 2.
+
+For an endpoint that reports a delay it also writes the endpoint's position
+record, after it has advanced `positionRegister` and before it signals the
+event: the event makes Windows ask the driver how far the host is, and the
+driver's answer comes from that record.
+
+### The position table
+
+`positionRegister` says where in the buffer the host is, not how often it has
+been round. What Windows wants to know of a stream that reports a delay is
+how much of it the host has taken in all, and when. The host says so here:
+
+| Field | Size | Written by | Meaning |
+|---|---|---|---|
+| `sequence` | 4 | host | Odd while the host is writing the rest of the record |
+| `generation` | 4 | host | The stream's `generation` register, as the host read it for this period |
+| `frames` | 8 | host | Frames taken from the stream since it was opened |
+| `time` | 8 | host | The performance counter when it had taken them |
+
+To write a record the host makes `sequence` odd, writes the other fields, and
+makes `sequence` the next even number, in that order. A reader that finds the
+same even `sequence` before and after has a consistent set. `frames` goes on
+counting when the stream is stopped and started again; it starts again from
+zero when the counter in `generation` changes.
+
+The driver never writes this table. A record whose `generation` has another
+counter than the endpoint's stream is about an earlier stream, and counts as
+"nothing taken yet".
 
 ## 7. Endpoints as Windows sees them
 
@@ -638,8 +682,9 @@ On a successful open the driver:
 | Register notification event | Queues the caller's event for the host (section 9) |
 | Unregister notification event | `STATUS_NOT_IMPLEMENTED` |
 | Clock register | `STATUS_NOT_IMPLEMENTED` |
-| Packet count | `STATUS_NOT_IMPLEMENTED` |
-| Presentation position | `STATUS_NOT_IMPLEMENTED` |
+| Packet count | `STATUS_NOT_IMPLEMENTED`, unless the endpoint reports a delay (below) |
+| Presentation position | `STATUS_NOT_IMPLEMENTED`, unless the endpoint reports a delay (below) |
+| Set write packet | Does not exist, unless the endpoint reports a delay (below) |
 
 ### Allocating the buffer
 
@@ -653,6 +698,10 @@ The size of the buffer is the larger of
 
 rounded up to a whole number of frames. The memory set aside for it is that
 size rounded up to whole cells.
+
+A stream that has packets ("Reporting a delay", below) gets the size it asked
+for whatever `minimumFrameCount` says, rounded up to an even number of frames
+if it has two. Windows makes a packet as long as its own period.
 
 The request fails with `STATUS_INVALID_PARAMETER` if the buffer would be
 empty, and with `STATUS_INSUFFICIENT_RESOURCES` if it would not fit in the
@@ -677,6 +726,70 @@ The driver reacts only by updating the register record:
 - entering or leaving stop resets the position to zero.
 
 The counter in `generation` does not change on state changes.
+
+### Reporting a delay
+
+What an application plays into an endpoint is heard some time after the host
+has taken it: the host processes it, and then it goes through the hardware
+interface. A video player that knows how long that is can hold its picture
+back by as much. An endpoint created with a `presentationDelay` tells Windows.
+
+Windows learns of such a delay in one way only: by asking for the stream's
+presentation position, the number of the frame that is being heard. It asks
+only on a pin that has the "set write packet" property, and on such a pin it
+moves audio in packets: instead of reading the position register to find out
+which part of the buffer is free, it counts packets, asks the driver for the
+host's count, and tells the driver of each packet it has written. So these come
+together, and an endpoint without a delay has none of them: its pin is the
+one described so far, and Windows makes no request on it while a stream runs.
+
+(The hardware latency property looks like the place for a delay and is not.
+Windows makes room for that much audio in the stream's buffer, so that from
+about 10 ms streams fail to open, and does not subtract it from the position.)
+
+In what follows, *taken* is the number of frames the host has taken from the
+stream since it last left the stopped state, from the endpoint's position
+record; 0 while the host has not published anything about this stream.
+
+| Property | Answer |
+|---|---|
+| Presentation position | *Taken* less `presentationDelay`, plus what Windows has *lost* (below), or 0 if that is negative, and never less than an earlier answer since the stream left the stopped state; and the record's `time`, or the performance counter's value now if the host has published nothing |
+| Packet count | The number of whole packets in *taken*, modulo 2^32 |
+| Set write packet | Whether packet number *n*, counted from 0 at the start of the stream, was written in time |
+
+A packet has been written in time if none of its frames had been taken when
+the driver was told. Otherwise the answer is `STATUS_DATA_LATE_ERROR`. While
+the stream is not running no packet is late. A packet more than one after the
+packet that is being taken has no room in the buffer yet, and gets
+`STATUS_DATA_OVERRUN`. Either failure makes Windows ask for the packet count
+and go on from there, and is counted in `latePackets`. The driver does
+nothing with the audio either way.
+
+Windows does not wait for a host that stands still. After some 16 ms without a
+notification it writes the next packet regardless, gets the failure, and goes
+on from the packet count with the audio that comes after. What it had written is
+*lost*, and everything after it is heard that much sooner. If on the other hand
+Windows is late, it goes on from the packet count too, leaves numbers out, and
+everything after is heard that much later. It allows for neither in the clock
+it gives applications, which would be a packet or more further out each time.
+So the driver does. Windows produces one packet of audio for each "set write
+packet", failed or not, and the first is number 1; so when the *w*th since the
+stream left the stopped state has number *n*, it has lost *w* − *n* packets.
+That is negative if it has left numbers out. The second request does not count
+if it names the same packet as the first and comes less than half a packet's
+time after it: an exclusive-mode client writes its first packet twice when it
+starts.
+
+The position allows for a loss as soon as it happens, which is a little before
+the audio that follows it is heard.
+
+A stream whose buffer was allocated without notifications has no packets:
+packet count and set write packet fail with `STATUS_NOT_SUPPORTED`. Windows
+follows the position register of such a stream (an exclusive-mode stream
+that polls), and does not learn of its delay.
+
+If the host is found in the middle of writing its position record and does not
+finish, all three fail with `STATUS_DEVICE_NOT_READY`.
 
 ### Closing
 
@@ -816,6 +929,8 @@ killed while clients were streaming.
 | Audio area per control handle | 1 byte to 128 MiB, rounded up to pages |
 | Cell size | 65,536 bytes |
 | Register record size | 28 bytes |
+| Position record size | 24 bytes |
+| Presentation delay | 0 to 1,920,000 frames |
 | Endpoints per control handle | 2,340 (indexes 0 to 2,339) |
 | Channels per endpoint | 1 to 32 |
 | Sample size | 1 to 4 bytes |
@@ -851,6 +966,10 @@ decision to make, not a requirement to copy.
   that handle.
 - **Clients can write the whole register table.** The host defends against
   that; the layout does not prevent it.
+- **A stream that polls does not learn of a delay.** An exclusive-mode stream
+  without an event follows the position register (section 8).
+- **Recording endpoints report no delay.** Windows has a packet interface for
+  them too, which the driver does not implement.
 - **The section is created with a name** (`SynchronousAudioRouter_` and a
   random GUID, in the global named-object directory). Nothing opens it by
   name.
@@ -866,8 +985,10 @@ decision to make, not a requirement to copy.
 
 ## 14. How long requests may hold each other up
 
-Nothing in the driver runs once per audio period (section 4), so in the
-steady state it cannot make a stream late. What it can do is make one piece
+Except on endpoints that report a delay, nothing in the driver runs once per
+audio period (section 4), so in the steady state it cannot make a stream late.
+The requests it gets while such an endpoint streams are covered at the end of
+this section. Everywhere else, what it can do is make one piece
 of housekeeping wait behind another: creating an endpoint, opening and closing
 a filter or a stream, and closing a host all take locks. The host has a
 real-time thread that talks to the driver, and the Windows audio service
@@ -933,9 +1054,17 @@ an exception to be justified one by one.
 ### Failures that need no lock
 
 A request that fails without the driver looking at an endpoint's state
-fails without taking that endpoint's lock. The WaveRT properties the driver
-does not implement (section 8) are the case that matters: Windows may ask for
-the presentation position periodically while a stream runs.
+fails without taking that endpoint's lock.
+
+### Requests made while a stream runs
+
+On an endpoint that reports a delay, the audio engine's real-time thread asks
+the driver about every packet, some hundred times a second for each stream.
+Packet count, presentation position and set write packet are therefore
+answered without any lock of the driver's, without allocating memory and
+without waiting: from values kept with the endpoint that are read and written
+atomically, and from the position record, which is read again if the host was
+writing it, at most 64 times.
 
 ### The notification queue
 
@@ -1030,7 +1159,10 @@ alignment requirement.
 | `STATUS_INVALID_PARAMETER` | `0xC000000D` | 87 |
 | `STATUS_BUFFER_TOO_SMALL` | `0xC0000023` | 122 |
 | `STATUS_OBJECT_NAME_NOT_FOUND` | `0xC0000034` | 2 |
+| `STATUS_DATA_OVERRUN` | `0xC000003C` | 1117 |
+| `STATUS_DATA_LATE_ERROR` | `0xC000003D` | 1117 |
 | `STATUS_INSUFFICIENT_RESOURCES` | `0xC000009A` | 1450 |
+| `STATUS_DEVICE_NOT_READY` | `0xC00000A3` | 21 |
 | `STATUS_NOT_SUPPORTED` | `0xC00000BB` | 50 |
 | `STATUS_CANCELLED` | `0xC0000120` | 995 |
 | `STATUS_FILE_CLOSED` | `0xC0000128` | 6 |
@@ -1096,9 +1228,9 @@ low 32 bits; the high 32 are zero.
 
 | Condition | Status | Information | Completion |
 |---|---|---|---|
-| Input shorter than 268 bytes | `STATUS_BUFFER_OVERFLOW` | 0 | immediate |
+| Input shorter than 272 bytes | `STATUS_BUFFER_OVERFLOW` | 0 | immediate |
 | Input pointer unusable | see A.3 | 0 | immediate |
-| `type`, `index` or `channelCount` out of range | `STATUS_INVALID_PARAMETER` | 0 | immediate |
+| `type`, `index`, `channelCount` or `presentationDelay` out of range | `STATUS_INVALID_PARAMETER` | 0 | immediate |
 | No layout set | `STATUS_INVALID_STATE_TRANSITION` | 0 | immediate |
 | Out of memory | `STATUS_INSUFFICIENT_RESOURCES` | 0 | immediate |
 | Creating either filter factory fails in kernel streaming | Its status | 0 | immediate |
@@ -1109,7 +1241,7 @@ A request that passes the immediate checks always reports pending first, even
 if publication would finish at once. Existing hosts issue it on an overlapped
 handle without an overlapped structure and let Windows wait for it.
 
-Input structure, 268 bytes, alignment 4:
+Input structure, 272 bytes, alignment 4:
 
 | Offset | Size | Type | Field |
 |---|---|---|---|
@@ -1118,6 +1250,7 @@ Input structure, 268 bytes, alignment 4:
 | 8 | 4 | unsigned | `channelCount` |
 | 12 | 128 | 64 UTF-16 code units | `id` |
 | 140 | 128 | 64 UTF-16 code units | `name` |
+| 268 | 4 | unsigned | `presentationDelay` |
 
 Each string ends at its first zero code unit. The driver sets the last code
 unit of each array to zero before reading it, so a string can be at most 63
@@ -1175,12 +1308,14 @@ With `P` = 4,096 (the page size) and `C` = 65,536 (the cell size):
 |---|---|
 | Audio area size | `bufferSize` rounded up to a multiple of `P` |
 | `registerBase` | Audio area size |
-| `actualSize` (section size) | Audio area size + `C` |
+| `actualSize` (section size) | Audio area size + 2 × `C` |
 | Usable cells | Audio area size ÷ `C`, rounded down |
 | Cell *k* | Section offsets *k* × `C` to (*k* + 1) × `C` − 1 |
 | Register record *n* | Section offset `registerBase` + 28 × *n*, for *n* from 0 to 2,339 |
+| Position record *n* | Section offset `registerBase` + `C` + 24 × *n*, for *n* from 0 to 2,339 |
 
-The last 16 bytes of the register cell are unused.
+The last 16 bytes of the register cell and the last 9,376 of the position
+cell are unused.
 
 A stream's buffer of *m* cells starting at cell *k* is mapped into the client
 as one view of *m* × `C` bytes at section offset *k* × `C`. The host reaches
@@ -1193,7 +1328,8 @@ down to a multiple of `C` and is (`registerBase` mod `C`) + `C` bytes long.
 The register table begins (`registerBase` mod `C`) bytes into the view, and
 the position register address reported to the client includes that offset.
 When the audio area is not a multiple of `C`, the view therefore also covers
-the tail of the audio area, which is never part of any stream's cells.
+the tail of the audio area, which is never part of any stream's cells. It
+never covers the position table.
 
 ### A.7 Register record
 
@@ -1203,7 +1339,7 @@ the tail of the audio area, which is never part of any stream's cells.
 |---|---|---|---|
 | 0 | 4 | unsigned | `generation` |
 | 4 | 4 | unsigned | `positionRegister` |
-| 8 | 4 | | reserved |
+| 8 | 4 | unsigned | `latePackets` |
 | 12 | 4 | unsigned | `bufferOffset` |
 | 16 | 4 | unsigned | `bufferSize` |
 | 20 | 4 | unsigned | `notificationCount` |
@@ -1220,7 +1356,8 @@ the tail of the audio area, which is never part of any stream's cells.
 Each driver update is a read of the whole record followed by a write of
 `positionRegister`, `bufferOffset`, `bufferSize`, `notificationCount` and
 `activeChannelCount`, then a memory barrier, then one atomic store of
-`generation`. The reserved field is never written. Because the update is a
+`generation`. `latePackets` is not part of it: it is stored by itself, with no
+lock held. Because the update is a
 read followed by a write, a position the host stores in between can be
 overwritten with the value the driver read.
 
@@ -1314,6 +1451,7 @@ driver sees the request.
 | Pin 0 | `KSPROPSETID_RtAudio` | `UNREGISTER_NOTIFICATION_EVENT` | get, set | 32 | 0 |
 | Pin 0 | `KSPROPSETID_RtAudio` | `PACKETCOUNT` | get | 24 | 4 |
 | Pin 0 | `KSPROPSETID_RtAudio` | `PRESENTATION_POSITION` | get | 24 | 16 |
+| Pin 0, only if the endpoint reports a delay | `KSPROPSETID_RtAudio` | `SETWRITEPACKET` | set | 24 | 12 |
 
 Registering a notification event behaves the same whether it arrives as a get
 or a set.
@@ -1334,6 +1472,9 @@ Values returned:
 | `POSITIONREGISTER` | Address of the record's `positionRegister` in the caller; width 32; numerator 0; denominator 0; accuracy `periodSizeBytes` × stream channels |
 | `HWLATENCY` | FIFO size 0, chipset delay 0, codec delay 0 |
 | `QUERY_NOTIFICATION_SUPPORT` | 4-byte true |
+| `PACKETCOUNT` | Section 8, "Reporting a delay": 4 bytes. Without a delay, `STATUS_NOT_IMPLEMENTED` |
+| `PRESENTATION_POSITION` | Section 8, "Reporting a delay": the frame in 8 bytes, the performance counter in 8. Without a delay, `STATUS_NOT_IMPLEMENTED` |
+| `SETWRITEPACKET` | Section 8, "Reporting a delay". The value is a `KSRTAUDIO_SETWRITEPACKET_INFO`; only its packet number is looked at. A property that does not exist fails with `STATUS_NOT_FOUND` |
 
 Default format, 104 bytes (`KSDATAFORMAT` followed by `WAVEFORMATEXTENSIBLE`):
 
@@ -1420,3 +1561,18 @@ reports to the caller as success. If the substitute operation fails, its
 status becomes the caller's result, with the result length filled in. If the
 substitute key cannot be opened, or the process does not qualify, the callback
 returns `STATUS_SUCCESS` and the registry carries out the original operation.
+
+### A.12 Position record
+
+24 bytes, alignment 8.
+
+| Offset | Size | Type | Field |
+|---|---|---|---|
+| 0 | 4 | unsigned | `sequence` |
+| 4 | 4 | unsigned | `generation` |
+| 8 | 8 | unsigned | `frames` |
+| 16 | 8 | unsigned | `time` |
+
+A record that has never been written is all zero, which reads as "nothing
+taken yet": no open stream has the counter 0. `time` is in units of the
+performance counter, as `QueryPerformanceCounter` returns it.

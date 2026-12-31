@@ -597,8 +597,11 @@ void geometryCases(Report& report, const std::wstring& path, bool legacy)
 
         snprintf(detail, sizeof(detail), "registerBase %u actualSize %u address 0x%llx",
             reply.registerBase, reply.actualSize, (unsigned long long)reply.virtualAddress);
-        report.check("  registerBase is bufferSize rounded up to a page, actualSize one cell more",
-            reply.registerBase == area && reply.actualSize == area + kCell, detail);
+        // The register table's cell, and since 0.14 the position table's.
+        uint32_t tables = legacy ? kCell : 2 * kCell;
+
+        report.check("  registerBase is bufferSize rounded up to a page, actualSize the tables more",
+            reply.registerBase == area && reply.actualSize == area + tables, detail);
 
         BYTE *section = (BYTE *)(uintptr_t)reply.virtualAddress;
         MEMORY_BASIC_INFORMATION info = {};
@@ -613,11 +616,11 @@ void geometryCases(Report& report, const std::wstring& path, bool legacy)
                 zero = zero && section[i] == 0;
             }
 
-            for (uint32_t i = 0; i < kCell; ++i) {
+            for (uint32_t i = 0; i < tables; ++i) {
                 zero = zero && section[reply.registerBase + i] == 0;
             }
 
-            report.check("  its first page and its register table start zeroed", zero);
+            report.check("  its first page and its tables start zeroed", zero);
             section[0] = 0x5A;
             section[reply.actualSize - 1] = 0xA5;
             report.check("  its first and last bytes can be written",
@@ -1260,54 +1263,12 @@ std::wstring enabledWaveFilter(const std::wstring& endpointId)
     return L"";
 }
 
-// Kernel streaming requests that carry a handle: a pin connection that names
-// another pin to connect to, and the properties that give a pin a clock or
-// an allocator. Given a control handle where a kernel streaming object is
-// expected, each has to fail or be ignored, and the control handle has to
-// work afterwards (section 5: kernel streaming is never given the driver's
-// own context).
-void foreignHandleCases(Report& report, const std::wstring& path)
+// Opens the streaming pin of a wave filter with a format of 32-bit stereo
+// PCM at 48 kHz, the way the audio engine does.
+HANDLE openStreamingPin(HANDLE filter, HANDLE pinToHandle, LONG *status)
 {
     NtCreateFileRoutine create = (NtCreateFileRoutine)GetProcAddress(
         GetModuleHandleW(L"ntdll.dll"), "NtCreateFile");
-    HANDLE device = openControlDevice(path);
-
-    if (!report.check("the control device opens", device != INVALID_HANDLE_VALUE && create != nullptr)) {
-        return;
-    }
-
-    LayoutRequest layout = validLayout(16 << 20);
-    LayoutReply reply = {};
-    EndpointRequest endpoint = {};
-
-    endpoint.type = 2;
-    endpoint.index = 0;
-    endpoint.channelCount = 2;
-    wcscpy_s(endpoint.id, L"sarconformancehandles");
-    wcscpy_s(endpoint.name, L"SarConformance Handles");
-
-    bool ready =
-        controlRequest(device, kSetBufferLayout, &layout, sizeof(layout), &reply, sizeof(reply)).status == kStatusSuccess &&
-        controlRequest(device, kCreateEndpoint, &endpoint, sizeof(endpoint), nullptr, 0, 60000).status == kStatusSuccess;
-    std::wstring filterPath;
-
-    for (int i = 0; ready && i < 150 && filterPath.empty(); ++i) {
-        filterPath = enabledWaveFilter(endpoint.id);
-
-        if (filterPath.empty()) {
-            Sleep(100);
-        }
-    }
-
-    HANDLE filter = filterPath.empty() ? INVALID_HANDLE_VALUE : CreateFileW(
-        filterPath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
-
-    if (!report.check("an endpoint's wave filter opens", filter != INVALID_HANDLE_VALUE)) {
-        CloseHandle(device);
-        return;
-    }
-
     struct ConnectBlob
     {
         KSPIN_CONNECT connect;
@@ -1321,6 +1282,7 @@ void foreignHandleCases(Report& report, const std::wstring& path)
     blob.connect.Medium.Set = KSMEDIUMSETID_Standard;
     blob.connect.Medium.Id = KSMEDIUM_TYPE_ANYINSTANCE;
     blob.connect.PinId = 0;
+    blob.connect.PinToHandle = pinToHandle;
     blob.connect.Priority.PriorityClass = KSPRIORITY_NORMAL;
     blob.connect.Priority.PrioritySubClass = 1;
     blob.format.FormatSize = sizeof(KSDATAFORMAT) + sizeof(WAVEFORMATEXTENSIBLE);
@@ -1338,34 +1300,390 @@ void foreignHandleCases(Report& report, const std::wstring& path)
     blob.wave.Samples.wValidBitsPerSample = 32;
     blob.wave.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
 
-    auto openPin = [&](HANDLE pinToHandle, LONG *status) -> HANDLE {
-        const wchar_t *prefix = KSSTRING_Pin L"\\";
-        std::vector<wchar_t> name(prefix, prefix + wcslen(prefix));
-        ConnectBlob request = blob;
+    const wchar_t *prefix = KSSTRING_Pin L"\\";
+    std::vector<wchar_t> name(prefix, prefix + wcslen(prefix));
 
-        request.connect.PinToHandle = pinToHandle;
-        name.resize(name.size() + (sizeof(request) + 1) / 2);
-        memcpy(name.data() + wcslen(prefix), &request, sizeof(request));
+    name.resize(name.size() + (sizeof(blob) + 1) / 2);
+    memcpy(name.data() + wcslen(prefix), &blob, sizeof(blob));
 
-        UNICODE_STRING string = {};
-        OBJECT_ATTRIBUTES attributes = {};
-        IO_STATUS_BLOCK iosb = {};
-        HANDLE pin = nullptr;
+    UNICODE_STRING string = {};
+    OBJECT_ATTRIBUTES attributes = {};
+    IO_STATUS_BLOCK iosb = {};
+    HANDLE pin = nullptr;
 
-        string.Buffer = name.data();
-        string.Length = (USHORT)(name.size() * sizeof(wchar_t));
-        string.MaximumLength = string.Length;
-        attributes.Length = sizeof(attributes);
-        attributes.RootDirectory = filter;
-        attributes.ObjectName = &string;
-        attributes.Attributes = OBJ_CASE_INSENSITIVE;
-        *status = create(&pin, GENERIC_READ | GENERIC_WRITE, &attributes, &iosb, nullptr, 0, 0,
-            1 /* FILE_OPEN */, 0, nullptr, 0);
-        return *status >= 0 ? pin : nullptr;
+    string.Buffer = name.data();
+    string.Length = (USHORT)(name.size() * sizeof(wchar_t));
+    string.MaximumLength = string.Length;
+    attributes.Length = sizeof(attributes);
+    attributes.RootDirectory = filter;
+    attributes.ObjectName = &string;
+    attributes.Attributes = OBJ_CASE_INSENSITIVE;
+    *status = create(&pin, GENERIC_READ | GENERIC_WRITE, &attributes, &iosb, nullptr, 0, 0,
+        1 /* FILE_OPEN */, 0, nullptr, 0);
+    return *status >= 0 ? pin : nullptr;
+}
+
+// Opens the wave filter of an endpoint that was just created, once Windows
+// lists it.
+HANDLE openWaveFilter(const wchar_t *endpointId)
+{
+    std::wstring path;
+
+    for (int i = 0; i < 150 && path.empty(); ++i) {
+        path = enabledWaveFilter(endpointId);
+
+        if (path.empty()) {
+            Sleep(100);
+        }
+    }
+
+    return path.empty() ? INVALID_HANDLE_VALUE : CreateFileW(
+        path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
+}
+
+// Opens the pin, waiting for the audio service to let go of it: Windows
+// looks at a new endpoint by opening it.
+HANDLE openFreePin(HANDLE filter, LONG *status)
+{
+    HANDLE pin = nullptr;
+
+    for (int i = 0; i < 50 && !pin; ++i) {
+        pin = openStreamingPin(filter, nullptr, status);
+
+        if (!pin) {
+            Sleep(100);
+        }
+    }
+
+    return pin;
+}
+
+// An endpoint that reports a delay (sections 6 and 8, A.12), with this test
+// as both the host and the client, so that every answer is known exactly.
+void packetCases(Report& report, const std::wstring& path)
+{
+    logf("An endpoint that reports a delay");
+
+    HANDLE device = openControlDevice(path);
+
+    if (!report.check("the control device opens", device != INVALID_HANDLE_VALUE)) {
+        return;
+    }
+
+    LayoutRequest layout = validLayout(16 << 20);
+    LayoutReply reply = {};
+    auto createEndpoint = [&](EndpointRequest& request, uint32_t length = sizeof(EndpointRequest)) {
+        return controlRequest(device, kCreateEndpoint, &request, length, nullptr, 0, 60000);
+    };
+
+    report.spec("set buffer layout",
+        controlRequest(device, kSetBufferLayout, &layout, sizeof(layout), &reply, sizeof(reply)),
+        kStatusSuccess);
+
+    const int64_t kDelay = 1000;
+    EndpointRequest delayed = validEndpoint(2, 0, 2, L"sarconformancedelay", L"SarConformance Delay");
+    EndpointRequest plain = validEndpoint(2, 1, 2, L"sarconformanceplain", L"SarConformance Plain");
+    EndpointRequest bad = validEndpoint(1, 2, 2, L"sarconformancebad", L"SarConformance Bad");
+
+    bad.presentationDelay = 1;
+    report.spec("create a recording endpoint with a delay", createEndpoint(bad), kStatusInvalidParameter);
+    bad.type = 2;
+    bad.presentationDelay = 1920001;
+    report.spec("create a playback endpoint with a delay over ten seconds",
+        createEndpoint(bad), kStatusInvalidParameter);
+    bad.presentationDelay = 0;
+    report.spec("create endpoint, input without the delay",
+        createEndpoint(bad, sizeof(bad) - 4), kStatusBufferOverflow, 0);
+    delayed.presentationDelay = (uint32_t)kDelay;
+    report.spec("create a playback endpoint with a delay", createEndpoint(delayed), kStatusSuccess);
+    report.spec("create one without", createEndpoint(plain), kStatusSuccess);
+
+    BYTE *section = (BYTE *)(uintptr_t)reply.virtualAddress;
+    auto registers = (volatile RegisterRecord *)(section + reply.registerBase);
+    auto positions = (volatile PositionRecord *)(section + reply.registerBase + kCell);
+    auto publish = [&](uint32_t generation, uint64_t frames, uint64_t time) {
+        positions[0].sequence = positions[0].sequence | 1;
+        MemoryBarrier();
+        positions[0].generation = generation;
+        positions[0].frames = frames;
+        positions[0].time = time;
+        MemoryBarrier();
+        positions[0].sequence = positions[0].sequence + 1;
+    };
+
+    // What the rules of section 8 make of the packets written so far.
+    const int64_t kPacket = 480;
+    int64_t writes = 0, last = -1, lost = 0;
+    uint64_t heard = 0;
+    double lastWrite = 0.0;
+    auto startOver = [&] {
+        writes = lost = 0;
+        last = -1;
+        heard = 0;
+    };
+
+    HANDLE pin = nullptr;
+    auto rt = [&](ULONG id, ULONG flags, void *value, uint32_t length) {
+        KSPROPERTY property = {};
+
+        property.Set = KSPROPSETID_RtAudio;
+        property.Id = id;
+        property.Flags = flags;
+        return controlRequest(pin, IOCTL_KS_PROPERTY, &property, sizeof(property), value, length);
+    };
+    auto count = [&](ULONG *packets) {
+        *packets = 0xDDDDDDDD;
+        return rt(KSPROPERTY_RTAUDIO_PACKETCOUNT, KSPROPERTY_TYPE_GET, packets, sizeof(*packets));
+    };
+    auto position = [&](KSAUDIO_PRESENTATION_POSITION *value) {
+        memset(value, 0xDD, sizeof(*value));
+        return rt(KSPROPERTY_RTAUDIO_PRESENTATION_POSITION, KSPROPERTY_TYPE_GET, value, sizeof(*value));
+    };
+    auto write = [&](ULONG number) {
+        KSRTAUDIO_SETWRITEPACKET_INFO info = {};
+
+        info.PacketNumber = number;
+
+        // The first packet again at once is still the same packet.
+        writes += !(writes == 1 && last == (int64_t)number && nowMs() - lastWrite < 5.0);
+        lastWrite = nowMs();
+        last = number;
+        lost = writes - last;
+
+        return rt(KSPROPERTY_RTAUDIO_SETWRITEPACKET, KSPROPERTY_TYPE_SET, &info, sizeof(info));
+    };
+    auto allocate = [&](ULONG bytes, ULONG notifications, KSRTAUDIO_BUFFER *buffer) {
+        KSRTAUDIO_BUFFER_PROPERTY_WITH_NOTIFICATION property = {};
+
+        property.Property.Set = KSPROPSETID_RtAudio;
+        property.Property.Id = KSPROPERTY_RTAUDIO_BUFFER_WITH_NOTIFICATION;
+        property.Property.Flags = KSPROPERTY_TYPE_GET;
+        property.RequestedBufferSize = bytes;
+        property.NotificationCount = notifications;
+        return controlRequest(pin, IOCTL_KS_PROPERTY, &property, sizeof(property), buffer, sizeof(*buffer));
+    };
+    auto setState = [&](KSSTATE state) {
+        KSPROPERTY property = {};
+
+        property.Set = KSPROPSETID_Connection;
+        property.Id = KSPROPERTY_CONNECTION_STATE;
+        property.Flags = KSPROPERTY_TYPE_SET;
+        return controlRequest(pin, IOCTL_KS_PROPERTY, &property, sizeof(property), &state, sizeof(state));
+    };
+    auto expectCount = [&](const char *when, ULONG expected) {
+        ULONG packets = 0;
+        ControlResult result = count(&packets);
+
+        report.check(std::string("packet count ") + when,
+            result.status == kStatusSuccess && packets == expected,
+            statusText(result.status) + ", " + std::to_string(packets) + ", expected " + std::to_string(expected));
+    };
+    auto expectPosition = [&](const char *when, uint64_t taken, uint64_t time) {
+        int64_t now = (int64_t)taken - kDelay + lost * kPacket;
+        uint64_t frames = heard = std::max(heard, (uint64_t)std::max<int64_t>(now, 0));
+        KSAUDIO_PRESENTATION_POSITION value = {};
+        ControlResult result = position(&value);
+
+        report.check(std::string("presentation position ") + when,
+            result.status == kStatusSuccess && value.u64PositionInBlocks == frames &&
+            (time ? value.u64QPCPosition == time : value.u64QPCPosition != 0),
+            statusText(result.status) + ", frame " + std::to_string(value.u64PositionInBlocks) +
+                " at " + std::to_string(value.u64QPCPosition) + ", expected " + std::to_string(frames));
     };
 
     LONG status = 0;
-    HANDLE pin = openPin(device, &status);
+    KSRTAUDIO_BUFFER buffer = {};
+    KSAUDIO_PRESENTATION_POSITION value = {};
+    ULONG packets = 0;
+
+    // The endpoint that reports nothing is the pin SAR always had. Windows
+    // decides how to stream by whether "set write packet" exists.
+    HANDLE filter = openWaveFilter(plain.id);
+
+    pin = filter == INVALID_HANDLE_VALUE ? nullptr : openFreePin(filter, &status);
+
+    if (report.check("a pin opens on the endpoint without a delay", pin != nullptr, statusText((uint32_t)status))) {
+        report.spec("  packet count", count(&packets), 0xC0000002);
+        report.spec("  presentation position", position(&value), 0xC0000002);
+        report.spec("  set write packet does not exist", write(0), 0xC0000225);
+        startOver();
+        report.spec("  a buffer of 480 frames with one notification", allocate(480 * 8, 1, &buffer), kStatusSuccess);
+        report.check("    it is as long as the layout's minimum", buffer.ActualBufferSize == 960 * 8,
+            std::to_string(buffer.ActualBufferSize) + " bytes");
+        CloseHandle(pin);
+    }
+
+    if (filter != INVALID_HANDLE_VALUE) {
+        CloseHandle(filter);
+    }
+
+    filter = openWaveFilter(delayed.id);
+    pin = filter == INVALID_HANDLE_VALUE ? nullptr : openFreePin(filter, &status);
+
+    if (!report.check("a pin opens on the endpoint with a delay", pin != nullptr, statusText((uint32_t)status))) {
+        CloseHandle(device);
+        return;
+    }
+
+    report.spec("packet count without a buffer", count(&packets), 0xC00000BB);
+    expectPosition("without a buffer", 0, 0);
+
+    // An odd number of frames is rounded up to two equal packets, and the
+    // layout's minimum of 960 does not apply.
+    report.spec("a buffer of 883 frames with two notifications", allocate(883 * 8, 2, &buffer), kStatusSuccess);
+    report.check("  it is made of two equal packets and no longer", buffer.ActualBufferSize == 884 * 8,
+        std::to_string(buffer.ActualBufferSize) + " bytes");
+    CloseHandle(pin);
+    pin = openFreePin(filter, &status);
+
+    if (!report.check("the pin opens again", pin != nullptr, statusText((uint32_t)status))) {
+        CloseHandle(filter);
+        CloseHandle(device);
+        return;
+    }
+
+    // Two packets of 480 frames.
+    report.spec("a buffer of 960 frames with two notifications", allocate(960 * 8, 2, &buffer), kStatusSuccess);
+    report.check("  it has the size asked for", buffer.ActualBufferSize == 960 * 8,
+        std::to_string(buffer.ActualBufferSize) + " bytes");
+
+    uint32_t late = registers[0].latePackets;
+
+    setState(KSSTATE_ACQUIRE);
+    setState(KSSTATE_PAUSE);
+    expectCount("before the stream runs", 0);
+    report.spec("write packet 0 before the stream runs", write(0), kStatusSuccess);
+    report.spec("write packet 1 before the stream runs", write(1), kStatusSuccess);
+    report.spec("write packet 2, which has no room", write(2), 0xC000003C);
+    report.spec("the stream runs", setState(KSSTATE_RUN), kStatusSuccess);
+
+    uint32_t generation = registers[0].generation;
+
+    report.check("  the running bit is set", (generation & 1) == 1);
+    expectCount("before the host has taken anything", 0);
+    expectPosition("before the host has taken anything", 0, 0);
+
+    publish(generation, 480, 111111);
+    expectCount("after 480 frames", 1);
+    expectPosition("after 480 frames, less than the delay", 480, 111111);
+    report.spec("write the packet after the one that is next", write(2), kStatusSuccess);
+    report.spec("write the packet that is next, still untouched", write(1), kStatusSuccess);
+    report.spec("write a packet that is gone", write(0), 0xC000003D);
+
+    publish(generation, 1504, 222222);
+    expectCount("after 1504 frames", 3);
+    expectPosition("after 1504 frames", 1504, 222222);
+    report.spec("write a packet of which 64 frames are gone", write(3), 0xC000003D);
+    report.spec("write the one after it", write(4), kStatusSuccess);
+    report.check("the host is told of three packets at the wrong time",
+        registers[0].latePackets == late + 3, std::to_string(registers[0].latePackets - late));
+
+    // Far along: beyond 32 bits of frames.
+    publish(generation, 480ull * 10000000 + 5, 333333);
+    expectCount("after ten million packets", 10000000);
+    expectPosition("after ten million packets", 480ull * 10000000 + 5, 333333);
+
+    publish(generation + 2, 4800, 444444);
+    expectCount("when what is published is another stream's", 0);
+    expectPosition("does not go back when what is published is another stream's", 0, 0);
+
+    publish(generation, 1504, 555555);
+    positions[0].sequence = positions[0].sequence | 1;
+    report.spec("packet count while the host is writing", count(&packets), 0xC00000A3);
+    positions[0].sequence = positions[0].sequence + 1;
+
+    setState(KSSTATE_PAUSE);
+    expectCount("while paused", 3);
+    report.spec("write a packet again while paused", write(3), kStatusSuccess);
+    setState(KSSTATE_RUN);
+    expectCount("running again", 3);
+
+    setState(KSSTATE_PAUSE);
+    setState(KSSTATE_ACQUIRE);
+    setState(KSSTATE_STOP);
+    startOver();
+    expectCount("once stopped", 0);
+    expectPosition("once stopped", 0, 555555);
+    setState(KSSTATE_ACQUIRE);
+    setState(KSSTATE_PAUSE);
+
+    // The start of an exclusive-mode stream: packet 1, and at once again.
+    write(1);
+    write(1);
+    setState(KSSTATE_RUN);
+    publish(generation, 1504 + 1440, 666666);
+
+    // As if Windows had written these in their time.
+    write(2);
+    write(3);
+    expectCount("counts from the stop", 3);
+    expectPosition("counts from the stop", 1440, 666666);
+    report.check("  which is 440", heard == 440, std::to_string(heard));
+
+    // The host stands still. Windows writes a packet there is no room for,
+    // and then goes back: two packets of its audio are never heard.
+    report.spec("write packet 4", write(4), kStatusSuccess);
+    report.spec("write packet 5 while the host stands still", write(5), 0xC000003C);
+    expectPosition("before Windows goes on", 1440, 666666);
+    report.spec("write packet 4 again", write(4), kStatusSuccess);
+    expectPosition("moves on by the two packets lost", 1440, 666666);
+    report.check("  which is 1400", heard == 440 + 2 * 480, std::to_string(heard));
+    // And then Windows is late: it leaves two numbers out.
+    publish(generation, 1504 + 480 * 6, 777777);
+    report.spec("write packet 7", write(7), kStatusSuccess);
+    expectPosition("allows for numbers left out", 480 * 6, 777777);
+    report.check("  which is 1880", heard == 480 * 6 - 1000, std::to_string(heard));
+
+    BYTE tooShort[8] = {};
+
+    report.check("presentation position into 8 bytes fails",
+        (int32_t)rt(KSPROPERTY_RTAUDIO_PRESENTATION_POSITION, KSPROPERTY_TYPE_GET, tooShort, sizeof(tooShort)).status < 0);
+
+    // The client goes on after the host has gone.
+    CloseHandle(device);
+    report.spec("packet count after the host has gone", count(&packets), 0xC0000225);
+    report.spec("set write packet after the host has gone", write(4), 0xC0000225);
+    CloseHandle(pin);
+    CloseHandle(filter);
+}
+
+// Kernel streaming requests that carry a handle: a pin connection that names
+// another pin to connect to, and the properties that give a pin a clock or
+// an allocator. Given a control handle where a kernel streaming object is
+// expected, each has to fail or be ignored, and the control handle has to
+// work afterwards (section 5: kernel streaming is never given the driver's
+// own context).
+void foreignHandleCases(Report& report, const std::wstring& path)
+{
+    HANDLE device = openControlDevice(path);
+
+    if (!report.check("the control device opens", device != INVALID_HANDLE_VALUE)) {
+        return;
+    }
+
+    LayoutRequest layout = validLayout(16 << 20);
+    LayoutReply reply = {};
+    EndpointRequest endpoint = {};
+
+    endpoint.type = 2;
+    endpoint.index = 0;
+    endpoint.channelCount = 2;
+    wcscpy_s(endpoint.id, L"sarconformancehandles");
+    wcscpy_s(endpoint.name, L"SarConformance Handles");
+
+    bool ready =
+        controlRequest(device, kSetBufferLayout, &layout, sizeof(layout), &reply, sizeof(reply)).status == kStatusSuccess &&
+        controlRequest(device, kCreateEndpoint, &endpoint, sizeof(endpoint), nullptr, 0, 60000).status == kStatusSuccess;
+    HANDLE filter = ready ? openWaveFilter(endpoint.id) : INVALID_HANDLE_VALUE;
+
+    if (!report.check("an endpoint's wave filter opens", filter != INVALID_HANDLE_VALUE)) {
+        CloseHandle(device);
+        return;
+    }
+
+    LONG status = 0;
+    HANDLE pin = openStreamingPin(filter, device, &status);
 
     // Whether it failed or not, the machine is still here to say so.
     report.check("a pin connection naming a control handle as its target is survived", true,
@@ -1375,7 +1693,7 @@ void foreignHandleCases(Report& report, const std::wstring& path)
         CloseHandle(pin);
     }
 
-    pin = openPin(nullptr, &status);
+    pin = openStreamingPin(filter, nullptr, &status);
 
     if (report.check("a pin opens on the wave filter", pin != nullptr, statusText((uint32_t)status))) {
         const struct { ULONG id; const char *name; } properties[] = {
@@ -1441,6 +1759,7 @@ int cmdConformance(const Args& args)
         if (!legacy) {
             relativeOpenCases(report, path);
             foreignHandleCases(report, path);
+            packetCases(report, path);
         }
     }
 

@@ -1495,3 +1495,102 @@ for each, and what was decided.
     samples, is accepted here. Kept (the owner's decision): the driver does
     not touch sample values, and such samples are whole 32-bit samples to
     the host. Section 8 now says so.
+
+## P. Reporting a delay (sections 6 and 8, A.12)
+
+Issue 174 asked for a way to tell Windows how late an endpoint is heard, so
+that video players can hold the picture back. What Windows does with each of
+the places a driver could say so is documented thinly, so it was measured,
+with throwaway builds of this driver on Windows 10 (19045) and Windows 11
+(26200) and `IAudioClock` compared with the moment the host got the audio.
+
+86. **[section 8] Which property carries the delay.** **[rig]**
+
+    | Tried | Result, the same on both |
+    |---|---|
+    | Hardware latency (any of its three fields) | At 5 ms nothing changes. At 20 ms shared-mode streams, and exclusive ones with an event, fail to open (`AUDCLNT_E_BUFFER_SIZE_ERROR`). An exclusive stream that polls opens up to 50 ms, with the clock where it was. |
+    | Presentation position alone, with the position register or without | Never asked for. |
+    | Presentation position, packet count and set write packet | Asked for some nine times a second. The clock is behind by exactly the delay, from 20 to 500 ms. The position register makes no difference. |
+
+    So the three come together or not at all.
+
+87. **[section 8] What makes Windows choose packets.** Declaring "set write
+    packet" in the pin's property set does, whatever the other two answer:
+    a build that declared it and failed all three left shared-mode streams
+    open and silent. **[rig]** That is why the property is in the descriptor of
+    an endpoint only if the endpoint reports a delay, and why the choice is
+    made when the endpoint is created and not later.
+
+88. **[section 8] When a packet is late.** Microsoft's text counts a packet
+    that is "currently transferring" as late. A device takes audio
+    continuously; this host takes it in whole periods, at one moment. With a
+    period as long as a packet, the packet that is next is untouched until the
+    next period, so writing it is in time, and failing the request would
+    throw away good audio. Late is therefore: the first frame has been taken.
+
+89. **[section 8] A minimum buffer size, and packets.** The host can ask for
+    buffers of at least so many periods (`minimumFrameCount`). With three
+    periods of 441 frames shared-mode streams fail to open (`0x887C0054` from
+    `IAudioClient::Initialize`), with packets and without, on both versions of
+    Windows. **[rig]** Without packets that is how the driver has always
+    behaved, and it was left alone. With packets the minimum is ignored: a
+    packet is the engine's period, and a longer one is of no use to it. The
+    streams then open and report the right delay.
+
+90. **[section 8] Hiccups, and Windows' clock.** **[rig]** Traced on both
+    versions of Windows, with a host that stands still for 15 to 200 ms once
+    a second, and with every processor kept from Windows' audio thread for 25
+    to 90 ms once a second while the host goes on.
+
+    - *The host stands still.* The audio engine waits about 16 ms for its
+      notification and then writes the next packet anyway. There is no room
+      (`STATUS_DATA_OVERRUN`); it asks for the packet count some 15 ms later
+      and writes the packet after that, with new audio. The audio of the
+      packet that failed is never heard. The buffer holds two packets, so
+      Windows has by then written over the one that the host is to take next.
+      A host that goes on at that moment can take it half written, with up to
+      a packet of garbled audio: seen for 0.1 to 10 ms, now and then, in
+      virtual machines whose host sometimes overran its 10 ms period. Without
+      packets Windows waits for the host instead. Only a copy of each packet
+      in the driver would prevent it.
+    - *Windows is late.* The packet it writes has begun to be taken
+      (`STATUS_DATA_LATE_ERROR`); it asks for the packet count and goes on
+      with the packet after that, which leaves a gap.
+
+    Either way `IAudioClock` does not notice, and stays out by the length of
+    what was lost or left out for as long as the stream lives: 90 ms after
+    eleven stalls of 15 ms, up to 70 ms after a single delay of 90. The error
+    is the number of "set write packet" requests less the last packet number,
+    for every start and every hiccup traced, so the driver adds that to the
+    position. One request has to be left out: an exclusive-mode stream begins
+    with two for packet 1, 0.7 to 1.5 ms apart. Either can come before the
+    stream runs or after, so they are told by the time between them. When a
+    shared-mode stream begins and the host does not, Windows writes packet 1
+    again as well, with new audio, but only after 8 ms and more. (Accepting the packet there is no room for would not help: its
+    audio has already replaced that of the packet two before it, which the
+    host has not taken yet.)
+
+    Without packets the clock moves by up to two periods after the first
+    stalls and then stays there. Both kinds of stream skip once for each
+    stall.
+
+91. **[section 6] Stopping and starting a stream.** The packet count starts
+    again from zero when a stream is stopped, and the host cannot be relied
+    on to notice a stop and a start between two of its periods. So the host
+    counts for as long as the stream is open, and the driver remembers what
+    the count was when the stream entered or left the stopped state.
+
+92. **[section 6] Why a table of its own.** The position has to be more than
+    32 bits and to come with a time, and the register record has one spare
+    word. A table in a cell of its own also need not be mapped into clients:
+    unlike the registers, no application can change what Windows is told
+    about another's stream. (`latePackets`, for the host's log, took the spare
+    word.)
+
+93. **[section 14] Requests while a stream runs.** Set write packet comes
+    once a packet, about a hundred times a second, from the audio engine's
+    real-time thread. The endpoint's lock is only ever held for memory
+    accesses, but a thread that holds it can be preempted by the scheduler
+    for longer than a period. The three requests do without it: the pin
+    that has the stream, its packets, its counter and whether it is running
+    are in atomics next to the state they mirror, written under the lock.

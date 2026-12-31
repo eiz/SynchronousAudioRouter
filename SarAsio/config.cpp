@@ -31,6 +31,8 @@ bool EndpointConfig::load(picojson::object& obj)
     auto poChannelCount = obj.find("channelCount");
     auto poAttachPhysical = obj.find("attachPhysical");
     auto poPhysicalChannelBase = obj.find("physicalChannelBase");
+    auto poReportDelay = obj.find("reportDelay");
+    auto poAddedDelayMs = obj.find("addedDelayMs");
 
     if (poId == obj.end() || poDescription == obj.end() ||
         poType == obj.end() || poChannelCount == obj.end()) {
@@ -82,6 +84,19 @@ bool EndpointConfig::load(picojson::object& obj)
         physicalChannelBase = (int)poPhysicalChannelBase->second.get<double>();
     }
 
+    if (poReportDelay != obj.end() && poReportDelay->second.is<bool>()) {
+        reportDelay = poReportDelay->second.get<bool>();
+    }
+
+    if (poAddedDelayMs != obj.end() && poAddedDelayMs->second.is<double>()) {
+        double delay = poAddedDelayMs->second.get<double>();
+
+        // Also false for a value that isn't a number.
+        if (delay > 0) {
+            addedDelayMs = (int)min(delay, (double)kMaxAddedDelayMs);
+        }
+    }
+
     return true;
 }
 
@@ -101,6 +116,17 @@ picojson::object EndpointConfig::save()
             picojson::value(attachPhysical)));
         result.insert(std::make_pair("physicalChannelBase",
             picojson::value(double(physicalChannelBase))));
+    }
+
+    if (reportDelay) {
+        result.insert(std::make_pair("reportDelay",
+            picojson::value(reportDelay)));
+    }
+
+    // Kept when it isn't in use, so that turning it on again brings it back.
+    if (addedDelayMs) {
+        result.insert(std::make_pair("addedDelayMs",
+            picojson::value(double(addedDelayMs))));
     }
 
     return result;

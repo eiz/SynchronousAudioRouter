@@ -34,10 +34,17 @@ param(
     [int]$TimeoutSeconds = 600,
     [switch]$SkipInstall,
     [switch]$SkipKillTest,
-    # Any of issues, conformance, matrix, race, kill, formats, contention,
-    # fuzz, unload, device, browser, and bursts, which is not in the default
-    # list. Installation always runs.
-    [string[]]$Scenarios = @('issues', 'conformance', 'matrix', 'race', 'kill', 'formats', 'contention', 'fuzz', 'unload', 'device', 'browser'),
+    # Any of issues, conformance, matrix, race, kill, formats, delay,
+    # contention, fuzz, unload, device, browser, and bursts, stalls, soak and
+    # video, which are not in the default list. Installation always runs.
+    [string[]]$Scenarios = @('issues', 'conformance', 'matrix', 'race', 'kill', 'formats', 'delay', 'contention', 'fuzz', 'unload', 'device', 'browser'),
+    # Run every scenario with playback endpoints that report their delay to
+    # Windows, with this many milliseconds added. Windows then moves audio in
+    # packets instead of following the position register, so this is the whole
+    # suite on the driver's other path. -1: they report none.
+    [int]$ReportDelay = -1,
+    # How long each of the two soak scenarios streams.
+    [int]$SoakSeconds = 600,
     [int]$RaceCycles = 10,
     # Extra idle time between the race and the kill scenario, on top of
     # waiting for the endpoint builder to go idle (diagnostics).
@@ -147,7 +154,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 # A misspelled group would otherwise be skipped without a word, and the run
 # would pass having tested nothing. Accept "a,b" as one argument too, which
 # is how the list arrives through powershell -File.
-$knownScenarios = 'issues', 'conformance', 'matrix', 'race', 'kill', 'formats', 'bursts', 'contention', 'fuzz', 'unload', 'device', 'browser'
+$knownScenarios = 'issues', 'conformance', 'matrix', 'race', 'kill', 'formats', 'bursts', 'stalls', 'soak', 'delay', 'contention', 'fuzz', 'unload', 'device', 'browser', 'video'
 $Scenarios = @($Scenarios | ForEach-Object { $_ -split ',' } |
     ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $unknownScenarios = @($Scenarios | Where-Object { $knownScenarios -notcontains $_ })
@@ -182,6 +189,7 @@ function Invoke-Scenario {
     $log = Join-Path $ResultsDir "$Name.log"
     $json = Join-Path $ResultsDir "$Name.json"
     $argList = @($Arguments) + @('--results', "`"$json`"")
+    if ($ReportDelay -ge 0 -and $argList -notcontains '--delay') { $argList += @('--delay', $ReportDelay) }
     Write-Host "==> $Name : SarTest $($argList -join ' ')"
     # So that a SarTest that dies without writing results isn't given the
     # results of an earlier run.
@@ -485,6 +493,110 @@ function Invoke-BrowserScenario {
 
 # Edge updates itself some minutes after boot, and an Edge started while it
 # does exits without playing. Turn its updates off before they start.
+# Plays avsync.html in Edge, a clip that flashes white and beeps at the same
+# time, first on an endpoint that reports no delay and then on one that
+# reports 150 ms more than the hardware's. Edge has to show the picture that
+# much later against the sound the host gets. The flash is read off the
+# screen, which on a VM without a GPU takes up to two frames, so the two are
+# compared with each other and generously.
+function Invoke-VideoScenario {
+    $record = [ordered]@{ name = 'video-sync' }
+    $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+              "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $edge) {
+        Write-Host '==> video-sync : skipped, Edge is not installed'
+        $record.outcome = 'skipped'
+        return $record
+    }
+
+    $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+    New-Item -Path $policy -Force | Out-Null
+    Set-ItemProperty $policy HideFirstRunExperience 1 -Type DWord
+
+    if (-not ('SarTestWindows' -as [type])) {
+        Add-Type @"
+using System; using System.Diagnostics; using System.Runtime.InteropServices;
+public static class SarTestWindows {
+    delegate bool EnumProc(IntPtr window, IntPtr parameter);
+    struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr parameter);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out RECT rect);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    // Puts the windows of a program over everything else, over the whole screen.
+    public static void Raise(string name) {
+        EnumWindows((window, parameter) => {
+            uint id; RECT rect;
+            GetWindowThreadProcessId(window, out id);
+            try { if (Process.GetProcessById((int)id).ProcessName != name) return true; } catch { return true; }
+            if (IsWindowVisible(window) && GetWindowRect(window, out rect) && rect.Right - rect.Left >= 300 && rect.Bottom - rect.Top >= 200)
+                SetWindowPos(window, new IntPtr(-1), 0, 0, GetSystemMetrics(0), GetSystemMetrics(1), 0x40);
+            return true;
+        }, IntPtr.Zero);
+    }
+}
+"@
+    }
+
+    $page = 'file:///' + ((Join-Path $PSScriptRoot 'avsync.html') -replace '\\', '/')
+    $edgeArgs = "--user-data-dir=`"$(Join-Path $env:TEMP 'sartest-edge-video')`" --no-first-run " +
+        "--no-default-browser-check --autoplay-policy=no-user-gesture-required " +
+        "--kiosk `"$page`" --edge-kiosk-type=fullscreen"
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $lag = @{}
+
+    foreach ($case in @(@{ name = 'off'; delay = -1 }, @{ name = '150'; delay = 150 })) {
+        $log = Join-Path $ResultsDir "video-sync-$($case.name).log"
+        $json = Join-Path $ResultsDir "video-sync-$($case.name).json"
+        Remove-Item $json -ErrorAction SilentlyContinue
+        Write-Host "==> video-sync : delay $($case.name)"
+        $proc = Start-Process -FilePath $sarTest -NoNewWindow -PassThru -RedirectStandardOutput $log -ArgumentList @(
+            'avsync', '--endpoints', 1, '--duration', 40, '--delay', $case.delay,
+            '--sarasio', "`"$sarAsio`"", '--results', "`"$json`"")
+        $null = $proc.Handle
+        $by = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $by -and -not (Select-String -Path $log -Pattern 'Host up' -Quiet -ErrorAction SilentlyContinue)) {
+            Start-Sleep -Milliseconds 200
+        }
+        Start-Sleep -Seconds 3
+        Register-ScheduledTask -TaskName 'SarTestVideo' -Force `
+            -Action (New-ScheduledTaskAction -Execute $edge -Argument $edgeArgs) `
+            -Principal (New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited) | Out-Null
+        Start-ScheduledTask -TaskName 'SarTestVideo'
+        foreach ($i in 1..5) {
+            Start-Sleep -Seconds 2
+            # An evaluation copy's reminder that it expires covers the screen.
+            Get-Process LicensingUI -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            [SarTestWindows]::Raise('msedge')
+        }
+        if (-not $proc.WaitForExit(90000)) { try { $proc.Kill() } catch { } }
+        Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName 'SarTestVideo' -Confirm:$false -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+
+        $result = if (Test-Path $json) { Get-Content $json -Raw | ConvertFrom-Json }
+        if (-not $result -or $result.settledPairs -lt 5) {
+            $record.outcome = 'failed'
+            $record.error = "delay $($case.name): $([int]$result.beeps) beeps and $([int]$result.flashes) flashes, too few to compare"
+            return $record
+        }
+        $lag[$case.name] = $result.pictureAfterSoundMs
+    }
+
+    # The delay reported is the period, the hardware's 10 ms and the 150 added;
+    # without one Windows leaves out the first two as well.
+    $record.withoutMs = [math]::Round($lag['off'], 1)
+    $record.withMs = [math]::Round($lag['150'], 1)
+    $record.shiftMs = [math]::Round($lag['150'] - $lag['off'], 1)
+    $record.expectedShiftMs = 170
+    $record.outcome = if ([math]::Abs($record.shiftMs - $record.expectedShiftMs) -le 40) { 'passed' } else { 'failed' }
+    Write-Host "    the picture moved by $($record.shiftMs) ms, expected $($record.expectedShiftMs) -> $($record.outcome)"
+    return $record
+}
+
 if ($Scenarios -contains 'browser') {
     $updatePolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\EdgeUpdate'
     New-Item -Path $updatePolicy -Force | Out-Null
@@ -581,6 +693,10 @@ if ($StartAfterUptimeMinutes -gt 0) {
 }
 
 $common = @('--sarasio', "`"$sarAsio`"", '--channels', $Channels)
+if ($ReportDelay -ge 0) {
+    $common += @('--delay', $ReportDelay)
+    $summary.reportDelay = $ReportDelay
+}
 
 if ($Scenarios -contains 'issues') {
     # Regression checks, one short host each, most for a GitHub issue.
@@ -847,6 +963,80 @@ if ($Scenarios -contains 'bursts') {
     }
 }
 
+if ($Scenarios -contains 'delay') {
+    # Endpoints that tell Windows how late they are heard. Each case checks
+    # that a stream's clock is behind by exactly that, for the same endpoints
+    # with and without it in turn, and for many streams started one after
+    # another. The ASIO periods are ones that do not fill a packet (10 ms)
+    # evenly, where the host's position is in the middle of one most of the
+    # time.
+    $delay = @('delay', '--endpoints', 1, '--prefix', 'SarTestDelay', '--sarasio', "`"$sarAsio`"")
+    $summary.scenarios += Invoke-Scenario 'delay' ($delay + @('--delays', 'off,0,50,150,off,500', '--starts', 4))
+    try {
+        $env:SAR_TEST_CLOCK_LATENCY = '1200'
+        $summary.scenarios += Invoke-Scenario 'delay-hardware' ($delay + @('--delays', '0,20', '--shared-only'))
+        Remove-Item Env:SAR_TEST_CLOCK_LATENCY
+        foreach ($frames in 64, 128, 256) {
+            $env:SAR_TEST_CLOCK_FRAMES = "$frames"
+            $summary.scenarios += Invoke-Scenario "delay-period-$frames" (
+                $delay + @('--delays', 'off,100', '--starts', 6))
+        }
+        $env:SAR_TEST_CLOCK_FRAMES = '441'
+        $summary.scenarios += Invoke-Scenario 'delay-rate-44100' ($delay + @('--delays', 'off,100', '--rate', 44100, '--starts', 4))
+        # Buffers of at least three periods, which the driver has to ignore
+        # for packets: Windows does not take them longer than its own period.
+        # (Without packets shared-mode streams do not open with this.)
+        $summary.scenarios += Invoke-Scenario 'delay-buffer-3-periods' (
+            $delay + @('--delays', '100', '--rate', 44100, '--wavert-min-frames', 3))
+    } finally {
+        Remove-Item Env:SAR_TEST_CLOCK_FRAMES, Env:SAR_TEST_CLOCK_LATENCY -ErrorAction SilentlyContinue
+    }
+}
+
+if ($Scenarios -contains 'stalls') {
+    # A host that misses its deadline: the clock stands still once a second,
+    # and then catches up with callbacks back to back, or, after the longest
+    # stall, leaves them out. In the "late" cases it is Windows that misses
+    # its deadline, because every processor is kept from its audio thread for
+    # a while. Either is heard, so glitches are reported and not judged. What
+    # matters is that the streams go on, and that a clock that is told a delay
+    # is still right at the end: Windows loses audio each time, and does not
+    # allow for it in the clock itself. Without a delay the clock is up to two
+    # periods out after the first few, and stays there.
+    $stall = @('delay', '--endpoints', 1, '--prefix', 'SarTestStall', '--sarasio', "`"$sarAsio`"", '--clicks', 32)
+    try {
+        foreach ($frames in 480, 128) {
+            $env:SAR_TEST_CLOCK_FRAMES = "$frames"
+            foreach ($ms in 15, 40, 200) {
+                $env:SAR_TEST_CLOCK_STALL = "$ms"
+                $summary.scenarios += Invoke-Scenario "stall-$ms-period-$frames" ($stall + @('--delays', 100))
+            }
+            Remove-Item Env:SAR_TEST_CLOCK_STALL
+            foreach ($ms in 25, 45, 90) {
+                $summary.scenarios += Invoke-Scenario "late-$ms-period-$frames" ($stall + @('--delays', 100, '--hog', $ms))
+            }
+        }
+        Remove-Item Env:SAR_TEST_CLOCK_FRAMES
+        $env:SAR_TEST_CLOCK_STALL = '40'
+        $summary.scenarios += Invoke-Scenario 'stall-40-no-delay' ($stall + @('--delays', 'off', '--tolerance', 25))
+    } finally {
+        Remove-Item Env:SAR_TEST_CLOCK_STALL, Env:SAR_TEST_CLOCK_FRAMES -ErrorAction SilentlyContinue
+    }
+}
+
+if ($Scenarios -contains 'soak') {
+    # Long enough for a count to drift or wrap a buffer many times over: the
+    # loopback on four endpoint pairs, and then a stream whose clock is
+    # checked four times a second for as long.
+    $summary.scenarios += Invoke-Scenario 'soak-run' (
+        @('run', '--endpoints', 4, '--iterations', 1, '--duration', $SoakSeconds) + $common) `
+        -Timeout ($SoakSeconds + 300)
+    $summary.scenarios += Invoke-Scenario 'soak-delay' (
+        @('delay', '--endpoints', 1, '--prefix', 'SarTestSoak', '--sarasio', "`"$sarAsio`"", '--shared-only',
+          '--delays', $(if ($ReportDelay -ge 0) { $ReportDelay } else { 'off' }), '--clicks', (4 * $SoakSeconds))) `
+        -Timeout ($SoakSeconds + 300)
+}
+
 if ($Scenarios -contains 'contention') {
     # One host stays up while another with 64 endpoints is created and closed
     # five times, and every open and close of the first host's playback
@@ -1063,6 +1253,10 @@ if ($Scenarios -contains 'device') {
     $summary.scenarios += Invoke-DeviceDisableScenario 'device-disable-in-use'
     $summary.scenarios += Invoke-Scenario 'run-after-device-disable' (
         @('run', '--endpoints', $EndpointCounts[0], '--iterations', 1, '--duration', $Duration) + $common)
+}
+
+if ($Scenarios -contains 'video') {
+    $summary.scenarios += Invoke-VideoScenario
 }
 
 if ($Scenarios -contains 'browser') {

@@ -26,6 +26,7 @@
 #include "wasapi.h"
 #include "watch.h"
 #include "clockstats.h"
+#include "latency.h"
 
 #include <prsht.h>
 #include <thread>
@@ -84,6 +85,16 @@ int usage()
         "      closed K times, and time every open and close of the first host's\n"
         "      playback filter; with --max-wait-ms, fail if one took longer while\n"
         "      the other host was being created or closed.\n"
+        "  SarTest delay [--delays off,0,50,150,off] [--clicks N] [--starts N]\n"
+        "      For each delay, run a host whose playback endpoint reports it and check\n"
+        "      that a stream's clock is behind by it: play clicks, and compare when the\n"
+        "      clock says each is heard with when the host got it. --starts adds that\n"
+        "      many short streams; --shared-only leaves out the other kinds of stream,\n"
+        "      --hog MS keeps every processor from Windows' audio thread for that long\n"
+        "      once a second, and --series puts every click in the results.\n"
+        "  SarTest avsync [--duration S]\n"
+        "      Run a host and time the beeps it gets against flashes on the screen,\n"
+        "      while something else plays a video with both.\n"
         "  host, wasapi, run, race, conformance and contention run in the realtime\n"
         "  priority class; --priority high|normal changes that.\n"
         "  SarTest fuzz [--seconds S] [--seed N] [--restricted]\n"
@@ -99,6 +110,8 @@ int usage()
         "\n"
         "Layout options: --endpoints N (playback/recording pairs, default 2)\n"
         "                --channels C (per endpoint, default 2) --prefix <name>\n"
+        "                --delay MS (playback endpoints report their delay to Windows:\n"
+        "                the hardware's, and MS more)\n"
         "                --id-prefix <id> (endpoint IDs; default: the name prefix)\n"
         "Other options:  --results <file.json> --phase-timeout S --no-sarasio-log\n"
         "                --keep-config (host/run: do not rewrite default.json)\n"
@@ -912,6 +925,65 @@ int cmdWatch(const Args& args)
     return 0;
 }
 
+int cmdDelay(const Args& args)
+{
+    EndpointLayout layout = EndpointLayout::fromArgs(args);
+    DelayOptions options;
+    std::string list = narrow(args.get(L"delays", L"off,0,50,150,off"));
+
+    for (size_t at = 0; at <= list.size();) {
+        size_t comma = std::min(list.find(',', at), list.size());
+        std::string item = list.substr(at, comma - at);
+
+        options.delaysMs.push_back(item == "off" ? -1 : atoi(item.c_str()));
+        at = comma + 1;
+    }
+
+    options.clicks = args.getInt(L"clicks", 8);
+    options.starts = args.getInt(L"starts", 0);
+    options.allModes = !args.has(L"shared-only");
+    options.minimumFrames = args.getInt(L"wavert-min-frames", 0);
+    options.series = args.has(L"series");
+    options.hogMs = args.getInt(L"hog", 0);
+    options.toleranceMs = args.getDouble(L"tolerance", 5.0);
+    options.maxGlitches = args.getInt(L"max-glitches", -1);
+
+    // Backs up a configuration that was there before.
+    if (!prepareConfig(args, layout)) {
+        return 1;
+    }
+
+    bool passed = false;
+    std::string rows = runDelay(hostOptions(args, layout), options, &passed);
+    JsonObject result;
+
+    result.setString("command", "delay")
+        .setBool("passed", passed)
+        .setInt("exitCode", passed ? 0 : 2)
+        .setRaw("delays", rows);
+    writeResults(args, result.str());
+    logf("%s", passed ? "PASSED" : "FAILED");
+    return passed ? 0 : 2;
+}
+
+int cmdAvSync(const Args& args)
+{
+    EndpointLayout layout = EndpointLayout::fromArgs(args);
+
+    if (!prepareConfig(args, layout)) {
+        return 1;
+    }
+
+    std::string result = runAvSync(hostOptions(args, layout), args.getDouble(L"duration", 40.0));
+
+    if (result.empty()) {
+        return 2;
+    }
+
+    writeResults(args, result);
+    return 0;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t **argv)
@@ -937,7 +1009,8 @@ int wmain(int argc, wchar_t **argv)
     // priority: it is load, not audio.
     if (args.command == L"host" || args.command == L"wasapi" || args.command == L"run" ||
         args.command == L"race" || args.command == L"conformance" ||
-        args.command == L"contention") {
+        args.command == L"contention" || args.command == L"delay" ||
+        args.command == L"avsync") {
         g_priorityClass = setProcessPriority(args);
     }
 
@@ -971,6 +1044,10 @@ int wmain(int argc, wchar_t **argv)
         rc = cmdConformance(args);
     } else if (args.command == L"contention") {
         rc = cmdContention(args);
+    } else if (args.command == L"delay") {
+        rc = cmdDelay(args);
+    } else if (args.command == L"avsync") {
+        rc = cmdAvSync(args);
     } else if (args.command == L"fuzz") {
         rc = cmdFuzz(args);
     } else {

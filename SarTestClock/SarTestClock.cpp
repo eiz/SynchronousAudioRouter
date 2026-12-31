@@ -31,6 +31,12 @@
 //                           back, carrying the remainder over, as a driver
 //                           that polls its device does (default: one
 //                           callback per wake, evenly spaced)
+//   SAR_TEST_CLOCK_LATENCY  output latency to report, in frames (default: one
+//                           callback's worth)
+//   SAR_TEST_CLOCK_STALL    milliseconds to stand still once a second, as a
+//                           host that misses its deadline does. The callbacks
+//                           missed are then made up for back to back, unless
+//                           there are more than eight (default: never)
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -114,6 +120,8 @@ public:
         _outputCount = envLong(L"SAR_TEST_CLOCK_OUTPUTS", 2);
 
         _burstFrames = envLong(L"SAR_TEST_CLOCK_BURST", 0);
+        _outputLatency = envLong(L"SAR_TEST_CLOCK_LATENCY", 0);
+        _stallMs = envLong(L"SAR_TEST_CLOCK_STALL", 0);
 
         wchar_t samples[16] = {};
         DWORD length = GetEnvironmentVariableW(L"SAR_TEST_CLOCK_SAMPLES", samples, 16);
@@ -241,7 +249,7 @@ public:
     AsioStatus getLatencies(long *inputLatency, long *outputLatency) override
     {
         *inputLatency = _bufferFrames;
-        *outputLatency = _bufferFrames;
+        *outputLatency = _outputLatency > 0 ? _outputLatency : _bufferFrames;
         return AsioStatus::OK;
     }
 
@@ -447,6 +455,7 @@ private:
         const DWORD waitTimeoutMs = (DWORD)(periodMs * 4.0 + 50.0);
         long pendingFrames = 0;
         int64_t origin = fileTimeNow();
+        int64_t lastStall = origin;
         long bufferIndex = 0;
         HANDLE handles[2] = { _stopEvent, timer };
 
@@ -460,6 +469,11 @@ private:
 
             if (wait == WAIT_OBJECT_0 || !_running) {
                 break;
+            }
+
+            if (_stallMs > 0 && fileTimeNow() - lastStall >= 10000000) {
+                Sleep((DWORD)_stallMs);
+                lastStall = fileTimeNow();
             }
 
             double latenessMs = (double)(fileTimeNow() - due.QuadPart) / 10000.0;
@@ -515,6 +529,8 @@ private:
     long _outputCount = 2;
     AsioSampleType _sampleType = Int32LSB;
     long _burstFrames = 0;
+    long _outputLatency = 0;
+    long _stallMs = 0;
     bool _active = false;
     std::atomic<bool> _running{ false };
     AsioCallbacks _callbacks = {};

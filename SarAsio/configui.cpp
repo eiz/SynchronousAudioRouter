@@ -162,6 +162,12 @@ INT_PTR EndpointsPropertySheetPage::dialogProc(
                     }
 
                     break;
+                case 1007: // _propertiesButton
+                    if (HIWORD(wparam) == BN_CLICKED) {
+                        onEndpointProperties();
+                    }
+
+                    break;
             }
 
             break;
@@ -172,6 +178,8 @@ INT_PTR EndpointsPropertySheetPage::dialogProc(
                 case 1004: // _listView
                     if (nmh->code == LVN_ITEMCHANGED) {
                         updateEnabled();
+                    } else if (nmh->code == NM_DBLCLK) {
+                        onEndpointProperties();
                     }
 
                     break;
@@ -306,6 +314,146 @@ void EndpointsPropertySheetPage::onRemoveEndpoint()
     changed();
 }
 
+// The endpoint whose properties can be shown: the one selected, if it is
+// the only one and a playback endpoint (a recording endpoint has none).
+int EndpointsPropertySheetPage::selectedEndpoint()
+{
+    auto index = ListView_GetNextItem(_listView, -1, LVNI_SELECTED);
+
+    if (ListView_GetSelectedCount(_listView) != 1 ||
+        index < 0 || index >= (int)_config.endpoints.size() ||
+        _config.endpoints[index].type != EndpointType::Playback) {
+        return -1;
+    }
+
+    return index;
+}
+
+void EndpointsPropertySheetPage::onEndpointProperties()
+{
+    auto index = selectedEndpoint();
+
+    if (index < 0) {
+        return;
+    }
+
+    double latencyMs = -1;
+    long inputLatency = 0, outputLatency = 0;
+    double sampleRate = 0;
+
+    // Known only while the interface that is selected is the one running.
+    if (_runningDriver && _runningDriverClsid == _config.driverClsid &&
+        _runningDriver->getLatencies(&inputLatency, &outputLatency) ==
+            AsioStatus::OK &&
+        _runningDriver->getSampleRate(&sampleRate) == AsioStatus::OK &&
+        sampleRate > 0 && outputLatency >= 0) {
+
+        latencyMs = outputLatency * 1000.0 / sampleRate;
+    }
+
+    EndpointPropertiesDialog dialog(_config.endpoints[index], latencyMs);
+
+    if (dialog.show(_hwnd) == IDOK) {
+        _config.endpoints[index] = dialog.config();
+        changed();
+    }
+}
+
+EndpointPropertiesDialog::EndpointPropertiesDialog(
+    EndpointConfig config, double hardwareLatencyMs):
+    SimpleDialog(MAKEINTRESOURCE(IDD_CONFIG_ENDPOINT_PROPERTIES)),
+    _config(config), _hardwareLatencyMs(hardwareLatencyMs)
+{
+}
+
+INT_PTR EndpointPropertiesDialog::dialogProc(
+    HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    switch (msg) {
+        case WM_INITDIALOG:
+            initControls();
+            break;
+        case WM_COMMAND:
+            switch (LOWORD(wparam)) {
+                case 1500: // _reportDelay
+                    if (HIWORD(wparam) == BN_CLICKED) {
+                        updateEnabled();
+                    }
+
+                    break;
+                case IDOK:
+                    if (!updateConfig()) {
+                        break;
+                    }
+
+                    // fall-through
+                case IDCANCEL:
+                    EndDialog(_hwnd, LOWORD(wparam));
+                    break;
+            }
+
+            break;
+    }
+
+    return 0;
+}
+
+void EndpointPropertiesDialog::initControls()
+{
+    _reportDelay = GetDlgItem(_hwnd, 1500);
+    _addedDelay = GetDlgItem(_hwnd, 1503);
+
+    SetWindowText(_hwnd, (_config.description + L" Properties").c_str());
+    Button_SetCheck(_reportDelay,
+        _config.reportDelay ? BST_CHECKED : BST_UNCHECKED);
+    Edit_LimitText(_addedDelay, 4);
+    Edit_SetText(_addedDelay, std::to_wstring(_config.addedDelayMs).c_str());
+
+    std::wostringstream text;
+
+    if (_hardwareLatencyMs >= 0) {
+        text.precision(1);
+        text << std::fixed << L"The hardware interface's own "
+            << _hardwareLatencyMs << L" ms is included by itself.";
+    } else {
+        text << L"The hardware interface's own latency is included by itself.";
+    }
+
+    SetDlgItemText(_hwnd, 1506, text.str().c_str());
+    updateEnabled();
+}
+
+void EndpointPropertiesDialog::updateEnabled()
+{
+    Edit_Enable(_addedDelay,
+        Button_GetCheck(_reportDelay) == BST_CHECKED);
+}
+
+bool EndpointPropertiesDialog::updateConfig()
+{
+    WCHAR text[16] = {};
+
+    Edit_GetText(_addedDelay, text, ARRAYSIZE(text));
+
+    // Empty is none.
+    WCHAR *end = nullptr;
+    long delay = wcstol(text, &end, 10);
+
+    if (*end != L'\0' || delay < 0 || delay > kMaxAddedDelayMs) {
+        std::wostringstream message;
+
+        message << L"The added delay must be a number from 0 to "
+            << kMaxAddedDelayMs << L".";
+        MessageBox(_hwnd, message.str().c_str(), TEXT("Error"),
+            MB_OK | MB_ICONERROR);
+        return false;
+    }
+
+    _config.reportDelay = Button_GetCheck(_reportDelay) == BST_CHECKED;
+    _config.addedDelayMs = (int)delay;
+    return true;
+}
+
 void EndpointsPropertySheetPage::initControls()
 {
     _hardwareInterfaceDropdown = GetDlgItem(_hwnd, 1001);
@@ -313,6 +461,7 @@ void EndpointsPropertySheetPage::initControls()
     _listView = GetDlgItem(_hwnd, 1004);
     _addButton = GetDlgItem(_hwnd, 1005);
     _removeButton = GetDlgItem(_hwnd, 1006);
+    _propertiesButton = GetDlgItem(_hwnd, 1007);
 
     LVCOLUMN col = {};
 
@@ -391,6 +540,7 @@ void EndpointsPropertySheetPage::updateEnabled()
         ComboBox_GetCurSel(_hardwareInterfaceDropdown) > 0);
     Button_Enable(_removeButton,
         ListView_GetSelectedCount(_listView) > 0);
+    Button_Enable(_propertiesButton, selectedEndpoint() >= 0);
 }
 
 void EndpointsPropertySheetPage::initEpDialogControls()

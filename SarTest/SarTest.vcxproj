@@ -100,6 +100,7 @@
     <ClCompile Include="control.cpp" />
     <ClCompile Include="fuzz.cpp" />
     <ClCompile Include="install.cpp" />
+    <ClCompile Include="latency.cpp" />
     <ClCompile Include="wasapi.cpp" />
     <ClCompile Include="watch.cpp" />
   </ItemGroup>
@@ -111,6 +112,7 @@
     <ClInclude Include="control.h" />
     <ClInclude Include="fuzz.h" />
     <ClInclude Include="install.h" />
+    <ClInclude Include="latency.h" />
     <ClInclude Include="wasapi.h" />
     <ClInclude Include="watch.h" />
     <ClInclude Include="..\SarAsio\tinyasio.h" />

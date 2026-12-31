@@ -88,6 +88,8 @@ private:
     void onConfigureHardwareInterface();
     void onAddEndpoint();
     void onRemoveEndpoint();
+    void onEndpointProperties();
+    int selectedEndpoint();
 
     DriverConfig& _config;
     std::vector<AsioDriver> _drivers;
@@ -99,6 +101,7 @@ private:
     HWND _listView;
     HWND _addButton;
     HWND _removeButton;
+    HWND _propertiesButton;
 
     void initEpDialogControls();
     bool updateEpDialogConfig();
@@ -112,6 +115,28 @@ private:
     HWND _epDialogType;
     HWND _epDialogChannelCount;
     EndpointConfig _epDialogConfig;
+};
+
+struct EndpointPropertiesDialog: public SimpleDialog
+{
+    // hardwareLatencyMs is the hardware interface's output latency, or
+    // negative if it isn't known.
+    EndpointPropertiesDialog(EndpointConfig config, double hardwareLatencyMs);
+    const EndpointConfig& config() { return _config; }
+
+protected:
+    virtual INT_PTR dialogProc(
+        HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) override;
+
+private:
+    void initControls();
+    void updateEnabled();
+    bool updateConfig();
+
+    EndpointConfig _config;
+    double _hardwareLatencyMs;
+    HWND _reportDelay;
+    HWND _addedDelay;
 };
 
 struct ApplicationsPropertySheetPage: public PropertySheetPage

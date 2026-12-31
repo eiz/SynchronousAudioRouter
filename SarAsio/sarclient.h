@@ -30,6 +30,9 @@ struct BufferConfig
     // The host's ASIO buffers hold 32-bit float samples. The endpoints'
     // buffers are integer PCM either way.
     bool floatSamples = false;
+    // Frames from an ASIO callback to when what the host wrote in it is
+    // heard, as the hardware interface reports it.
+    int outputLatency = 0;
 
     std::array<std::vector<std::vector<void *>>, 2> asioBuffers;
 };
@@ -58,6 +61,14 @@ private:
         HANDLE handle;
     };
 
+    // For an endpoint that reports its delay.
+    struct StreamPosition
+    {
+        DWORD presentationDelay = 0; // Zero: it doesn't.
+        ULONG generation = 0;
+        ULONG64 frames = 0;
+    };
+
     struct HandleQueueCompletion: OVERLAPPED
     {
         SarHandleQueueResponse responses[32];
@@ -67,6 +78,9 @@ private:
     bool setBufferLayout();
     bool createEndpoints();
     bool enableRegistryFilter();
+    DWORD presentationDelay(const EndpointConfig& endpoint);
+    void publishPosition(size_t index, ULONG generation);
+    void logLatePackets();
     void updateNotificationHandles();
     void processNotificationHandleUpdates(int updateCount);
 
@@ -84,11 +98,13 @@ private:
     DriverConfig _driverConfig;
     BufferConfig _bufferConfig;
     std::vector<NotificationHandle> _notificationHandles;
+    std::vector<StreamPosition> _streamPositions;
     HANDLE _device;
     HANDLE _completionPort;
     void *_sharedBuffer;
     DWORD _sharedBufferSize;
     volatile SarEndpointRegisters *_registers;
+    volatile SarStreamPosition *_positions = nullptr;
     HandleQueueCompletion _handleQueueCompletion;
     bool _handleQueueStarted;
     std::mutex _registersLock;

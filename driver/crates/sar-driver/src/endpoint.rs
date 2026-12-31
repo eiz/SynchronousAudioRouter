@@ -20,10 +20,17 @@
 //!   thread that has the factories to notice and delete them.
 //! * A request that fails for what it says, not for the state of the
 //!   endpoint, fails before the lock is taken.
+//!
+//! On an endpoint that reports a delay, Windows makes a request for every
+//! packet it writes. Those requests do not take the lock at all: what they
+//! need to know of the stream is kept in atomics as well ([`Reported`]).
 #![forbid(unsafe_code)]
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::{
+    num::NonZeroU32,
+    sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+};
 
 use ks::{
     device::{Device, DeviceGuard},
@@ -37,6 +44,7 @@ use ntk::{
     registry::{RegistryKey, KEY_CREATE_SUB_KEY, KEY_SET_VALUE},
     section::UserView,
     sync::{Completion, Mutex},
+    time::{performance_counter, performance_frequency},
     Guid,
 };
 use ntstatus::{IoStatus, NtStatus};
@@ -49,8 +57,9 @@ use sar_core::{
     format::{self, EndpointFormat, PinAudioRange},
     layout::CELL_SIZE,
     notify::{Notification, NotificationQueue, Pushed},
+    presentation::{self, Packets, Write},
     properties::{self, BufferRequest},
-    registers::{Event, StreamState},
+    registers::{Event, StreamState, GENERATION_RUNNING},
     registry::{InterfaceValue, ValueData, INTERFACE_VALUES, MSEP_SUBKEY_PATH},
 };
 
@@ -117,6 +126,87 @@ impl EndpointState {
     }
 }
 
+/// What the packet requests of an endpoint that reports a delay have to know
+/// of its stream (section 8, "Reporting a delay").
+///
+/// Written under the endpoint's lock, where the stream itself is, and read
+/// without it. A pin is not closed while one of its own requests is in
+/// progress, so a request that finds its pin here reads about its own
+/// stream. The stream may change state meanwhile: a request made just then
+/// is answered with the position before the change or after it, as it would
+/// be if it had waited for the lock.
+struct Reported {
+    /// Frames between the host's taking audio and its being heard.
+    delay: NonZeroU32,
+    /// The pin that has the stream; 0 for none.
+    pin_key: AtomicUsize,
+    /// The counter in the stream's `generation`: what the host publishes is
+    /// about this stream only if it says so.
+    counter: AtomicU32,
+    /// The packets of the stream's buffer ([`Packets::to_word`]).
+    packets: AtomicU64,
+    running: AtomicBool,
+    /// What the host had published when the stream was last stopped. It
+    /// counts for as long as a stream is open; Windows, from the last stop.
+    base: AtomicU64,
+    /// How often Windows has said since then that it wrote a packet, which
+    /// it was last and when, and the packets of audio it has lost
+    /// ([`presentation::lost_packets`]).
+    writes: AtomicU32,
+    last_number: AtomicU32,
+    last_time: AtomicU64,
+    lost: AtomicI32,
+    /// The furthest position Windows has been told since then: the next one
+    /// is not to be before it.
+    heard: AtomicU64,
+    /// Packets that came at the wrong time since the endpoint was created.
+    late: AtomicU32,
+}
+
+impl Reported {
+    fn new(delay: NonZeroU32) -> Self {
+        Self {
+            delay,
+            pin_key: AtomicUsize::new(0),
+            counter: AtomicU32::new(0),
+            packets: AtomicU64::new(0),
+            running: AtomicBool::new(false),
+            base: AtomicU64::new(0),
+            writes: AtomicU32::new(0),
+            last_number: AtomicU32::new(0),
+            last_time: AtomicU64::new(0),
+            lost: AtomicI32::new(0),
+            heard: AtomicU64::new(0),
+            late: AtomicU32::new(0),
+        }
+    }
+
+    /// The stream starts from its beginning, with the host having taken
+    /// `base` frames before.
+    fn start_over(&self, base: u64) {
+        self.base.store(base, Ordering::Relaxed);
+        self.writes.store(0, Ordering::Relaxed);
+        self.lost.store(0, Ordering::Relaxed);
+        self.heard.store(0, Ordering::Relaxed);
+    }
+
+    /// Windows says it wrote packet `number`. One stream's packets are
+    /// written by one thread, one after another.
+    fn count_write(&self, number: u32, packets: &Packets, sample_rate: u32) {
+        let write = Write { number, time: performance_counter() };
+        let last = Write {
+            number: self.last_number.swap(number, Ordering::Relaxed),
+            time: self.last_time.swap(write.time, Ordering::Relaxed),
+        };
+        let mut writes = self.writes.load(Ordering::Relaxed);
+        if !presentation::is_repeated(write, last, writes, packets, performance_frequency(), sample_rate) {
+            writes = writes.wrapping_add(1);
+            self.writes.store(writes, Ordering::Relaxed);
+        }
+        self.lost.store(presentation::lost_packets(writes, number), Ordering::Relaxed);
+    }
+}
+
 /// One endpoint.
 ///
 /// It is shared by the control handle that created it and by its two filter
@@ -140,6 +230,11 @@ pub struct Endpoint {
     /// Set when the endpoint's factories are gone (or it turned out that
     /// there would never be any).
     gone: Completion,
+    /// Set together with the loss of the endpoint's owner, for the requests
+    /// that do not take the lock.
+    disowned: AtomicBool,
+    /// For an endpoint that reports a delay.
+    reported: Option<Reported>,
     /// The speaker mask: per endpoint, zero ("direct out") to begin with.
     speaker_mask: AtomicU32,
     state: Mutex<EndpointState>,
@@ -174,6 +269,8 @@ impl Endpoint {
             section,
             withdrawing: AtomicBool::new(false),
             gone: Completion::try_new()?,
+            disowned: AtomicBool::new(false),
+            reported: request.presentation_delay.map(Reported::new),
             speaker_mask: AtomicU32::new(0),
             state: Mutex::try_new(EndpointState {
                 owner: Some(owner),
@@ -231,7 +328,7 @@ impl Endpoint {
         // endpoint that is half made, and the host's start is not slowed
         // by the audio service working on its earlier endpoints in between.
         let guard = &device.lock();
-        let wave = filters::with_wave_spec(endpoint.direction, range, |spec| {
+        let wave = filters::with_wave_spec(endpoint.direction, range, endpoint.reported.is_some(), |spec| {
             FilterFactory::create::<WaveFilter>(
                 guard,
                 spec,
@@ -435,6 +532,7 @@ impl Endpoint {
     fn disown(&self) {
         self.announce_withdrawal();
         let owner = self.state.lock().owner.take();
+        self.disowned.store(true, Ordering::Release);
         // The reference is released with the lock released.
         drop(owner);
     }
@@ -540,8 +638,16 @@ impl Endpoint {
             drop(stream);
             return Err(status);
         }
-        self.section
+        let record = self
+            .section
             .update_record(self.index, Event::StreamOpened { channels });
+        if let Some(reported) = &self.reported {
+            reported.counter.store(record.generation >> 1, Ordering::Relaxed);
+            reported.packets.store(0, Ordering::Relaxed);
+            reported.running.store(false, Ordering::Relaxed);
+            reported.start_over(0);
+            reported.pin_key.store(stream.pin_key, Ordering::Release);
+        }
         state.stream = Some(stream);
         Ok(())
     }
@@ -553,6 +659,9 @@ impl Endpoint {
                 return;
             }
             self.section.update_record(self.index, Event::StreamClosed);
+            if let Some(reported) = &self.reported {
+                reported.pin_key.store(0, Ordering::Release);
+            }
             state.stream.take()
         };
         // Remove the mappings from every process that had them, and return
@@ -574,8 +683,24 @@ impl Endpoint {
         // Still allowed on a withdrawn endpoint: the stream "can still
         // change state and be closed".
         if state.owns_stream(pin) {
-            self.section
+            let record = self
+                .section
                 .update_record(self.index, Event::StateChanged { from, to });
+            if let Some(reported) = &self.reported {
+                if (to == StreamState::Stop) != (from == StreamState::Stop) {
+                    // The position starts again from zero, as the position
+                    // register does.
+                    let counter = reported.counter.load(Ordering::Relaxed);
+                    let taken = match self.section.published_position(self.index) {
+                        Some(published) if published.generation >> 1 == counter => published.frames,
+                        _ => 0,
+                    };
+                    reported.start_over(taken);
+                }
+                reported
+                    .running
+                    .store(record.generation & GENERATION_RUNNING != 0, Ordering::Release);
+            }
         }
         Ok(())
     }
@@ -690,13 +815,67 @@ impl Endpoint {
                 Err(failure) => failure,
             },
             ids::KSPROPERTY_RTAUDIO_REGISTER_NOTIFICATION_EVENT => IoStatus::status(self.register_event(pin, call)),
-            // Unregistering, the clock register, packet counts and the
-            // presentation position are not implemented (section 8). The
-            // failure has nothing to do with the state of the endpoint, so
-            // it is made without the endpoint's lock (section 14): Windows
-            // may ask for the presentation position again and again while
-            // a stream runs.
+            ids::KSPROPERTY_RTAUDIO_PACKETCOUNT
+            | ids::KSPROPERTY_RTAUDIO_PRESENTATION_POSITION
+            | ids::KSPROPERTY_RTAUDIO_SETWRITEPACKET => self.packet_request(pin, call, data),
+            // Unregistering and the clock register are not implemented
+            // (section 8). The failure has nothing to do with the state of
+            // the endpoint, so it is made without the endpoint's lock
+            // (section 14).
             _ => IoStatus::status(NtStatus::NOT_IMPLEMENTED),
+        }
+    }
+
+    /// The requests Windows makes while it writes a stream in packets
+    /// (section 8, "Reporting a delay"). Not implemented on an endpoint that
+    /// reports no delay.
+    ///
+    /// The audio engine's real-time thread makes one for every packet, so
+    /// nothing here takes a lock, allocates or waits (section 14).
+    fn packet_request(&self, pin: &Pin, call: &PropertyCall<'_>, data: &mut [u8]) -> IoStatus {
+        let Some(reported) = &self.reported else {
+            return IoStatus::status(NtStatus::NOT_IMPLEMENTED);
+        };
+        if self.disowned.load(Ordering::Acquire) || reported.pin_key.load(Ordering::Acquire) != pin.key() {
+            return not_found();
+        }
+        let Some(published) = self.section.published_position(self.index) else {
+            // The host was stopped in the middle of publishing: there is no
+            // audio either.
+            return IoStatus::status(NtStatus::DEVICE_NOT_READY);
+        };
+        let ours = published.generation >> 1 == reported.counter.load(Ordering::Relaxed);
+        let (frames, time) = if ours {
+            let base = reported.base.load(Ordering::Relaxed);
+            (published.frames.saturating_sub(base), published.time)
+        } else {
+            // The host has not taken anything from this stream yet.
+            (0, performance_counter())
+        };
+        let packets = Packets::from_word(reported.packets.load(Ordering::Relaxed));
+        if call.id == ids::KSPROPERTY_RTAUDIO_PRESENTATION_POSITION {
+            let lost = packets.map_or(0, |packets| packets.frames_in(reported.lost.load(Ordering::Relaxed)));
+            let now = presentation::presented(frames, reported.delay.get(), lost);
+            let before = reported.heard.fetch_max(now, Ordering::Relaxed);
+            return properties::bytes(data, &presentation::presentation_reply(now.max(before), time));
+        }
+        let Some(packets) = packets else {
+            return IoStatus::status(NtStatus::NOT_SUPPORTED);
+        };
+        if call.id == ids::KSPROPERTY_RTAUDIO_PACKETCOUNT {
+            return properties::bytes(data, &presentation::packet_count_reply(packets.completed(frames)));
+        }
+        let Some(number) = presentation::written_packet(data) else {
+            return IoStatus::status(NtStatus::INVALID_PARAMETER);
+        };
+        reported.count_write(number, &packets, self.section.layout().sample_rate);
+        match packets.check_write(number, frames, reported.running.load(Ordering::Acquire)) {
+            Ok(()) => IoStatus::SUCCESS,
+            Err(status) => {
+                let late = reported.late.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+                self.section.write_late_packets(self.index, late);
+                IoStatus::status(status)
+            }
         }
     }
 
@@ -737,7 +916,13 @@ impl Endpoint {
             Ok((_, channels)) => channels,
             Err(failure) => return failure,
         };
-        let geometry = match stream_buffer_geometry(self.section.layout(), channels, request.requested_size) {
+        // The buffer of an endpoint that reports a delay is divided into as
+        // many equal packets as the client wants notifications.
+        let packets = match request.notification_count {
+            count @ 1..=2 if self.reported.is_some() => count,
+            _ => 0,
+        };
+        let geometry = match stream_buffer_geometry(self.section.layout(), channels, request.requested_size, packets) {
             Ok(geometry) => geometry,
             Err(status) => return IoStatus::status(status),
         };
@@ -768,6 +953,11 @@ impl Endpoint {
                         );
                         if let Some(buffer) = allocation.take() {
                             stream.buffers.push(buffer);
+                        }
+                        if let Some(reported) = &self.reported {
+                            let frame = (self.section.layout().sample_size * channels).max(1);
+                            let packets = Packets::of(geometry.size / frame, request.notification_count);
+                            reported.packets.store(Packets::to_word(packets), Ordering::Release);
                         }
                     } else {
                         failure = Some(NtStatus::INSUFFICIENT_RESOURCES);
