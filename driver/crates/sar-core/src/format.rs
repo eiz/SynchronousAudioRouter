@@ -37,6 +37,42 @@ pub const SPECIFIER_WAVEFORMATEX: GuidBytes = guid(
 /// `WAVE_FORMAT_EXTENSIBLE`.
 pub const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 
+// Speaker positions, the bits of a speaker mask (ksmedia.h)
+pub const SPEAKER_FRONT_LEFT: u32 = 0x1;
+pub const SPEAKER_FRONT_RIGHT: u32 = 0x2;
+pub const SPEAKER_FRONT_CENTER: u32 = 0x4;
+pub const SPEAKER_LOW_FREQUENCY: u32 = 0x8;
+pub const SPEAKER_BACK_LEFT: u32 = 0x10;
+pub const SPEAKER_BACK_RIGHT: u32 = 0x20;
+pub const SPEAKER_SIDE_LEFT: u32 = 0x200;
+pub const SPEAKER_SIDE_RIGHT: u32 = 0x400;
+
+// Arrangements of speakers (ksmedia.h)
+/// No positions.
+pub const KSAUDIO_SPEAKER_DIRECTOUT: u32 = 0;
+pub const KSAUDIO_SPEAKER_MONO: u32 = SPEAKER_FRONT_CENTER;
+pub const KSAUDIO_SPEAKER_STEREO: u32 = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+pub const KSAUDIO_SPEAKER_QUAD: u32 =
+    SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
+/// 5.1 with side speakers. `KSAUDIO_SPEAKER_5POINT1` is the older
+/// arrangement, now obsolete: it has back left and right instead.
+pub const KSAUDIO_SPEAKER_5POINT1_SURROUND: u32 = SPEAKER_FRONT_LEFT
+    | SPEAKER_FRONT_RIGHT
+    | SPEAKER_FRONT_CENTER
+    | SPEAKER_LOW_FREQUENCY
+    | SPEAKER_SIDE_LEFT
+    | SPEAKER_SIDE_RIGHT;
+/// 7.1 with side speakers. `KSAUDIO_SPEAKER_7POINT1` is the older
+/// arrangement, now obsolete: it has front left and right of center instead.
+pub const KSAUDIO_SPEAKER_7POINT1_SURROUND: u32 = SPEAKER_FRONT_LEFT
+    | SPEAKER_FRONT_RIGHT
+    | SPEAKER_FRONT_CENTER
+    | SPEAKER_LOW_FREQUENCY
+    | SPEAKER_BACK_LEFT
+    | SPEAKER_BACK_RIGHT
+    | SPEAKER_SIDE_LEFT
+    | SPEAKER_SIDE_RIGHT;
+
 /// Size of `KSDATAFORMAT` / `KSDATARANGE`.
 pub const DATA_FORMAT_SIZE: usize = 64;
 /// Size of `KSDATAFORMAT` + `WAVEFORMATEXTENSIBLE`.
@@ -82,6 +118,20 @@ pub struct EndpointFormat {
 impl EndpointFormat {
     pub fn bits_per_sample(&self) -> u32 {
         self.sample_size * 8
+    }
+}
+
+/// The speaker mask an endpoint starts with (section 7): the usual
+/// arrangement of speakers for its channel count, or none ("direct out") for
+/// a count that is not listed.
+pub fn initial_speaker_mask(channel_count: u32) -> u32 {
+    match channel_count {
+        1 => KSAUDIO_SPEAKER_MONO,
+        2 => KSAUDIO_SPEAKER_STEREO,
+        4 => KSAUDIO_SPEAKER_QUAD,
+        6 => KSAUDIO_SPEAKER_5POINT1_SURROUND,
+        8 => KSAUDIO_SPEAKER_7POINT1_SURROUND,
+        _ => KSAUDIO_SPEAKER_DIRECTOUT,
     }
 }
 
@@ -223,6 +273,7 @@ impl PinAudioRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::endpoint::{MAX_CHANNELS, MIN_CHANNELS};
 
     const EP: EndpointFormat = EndpointFormat { sample_rate: 48_000, sample_size: 3, channel_count: 6 };
 
@@ -380,6 +431,13 @@ mod tests {
         assert!(speaker_mask_allowed(0x3F, 6));
         assert!(!speaker_mask_allowed(u32::MAX, 31));
         assert!(speaker_mask_allowed(u32::MAX, 32));
+    }
+
+    #[test]
+    fn initial_masks_could_be_set() {
+        for channels in MIN_CHANNELS..=MAX_CHANNELS {
+            assert!(speaker_mask_allowed(initial_speaker_mask(channels), channels), "{channels} channels");
+        }
     }
 
     #[test]

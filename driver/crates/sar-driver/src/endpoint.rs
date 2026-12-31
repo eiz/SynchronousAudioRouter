@@ -140,7 +140,8 @@ pub struct Endpoint {
     /// Set when the endpoint's factories are gone (or it turned out that
     /// there would never be any).
     gone: Completion,
-    /// The speaker mask: per endpoint, zero ("direct out") to begin with.
+    /// The speaker mask: per endpoint, the usual arrangement for its channel
+    /// count to begin with (section 7).
     speaker_mask: AtomicU32,
     state: Mutex<EndpointState>,
 }
@@ -174,7 +175,7 @@ impl Endpoint {
             section,
             withdrawing: AtomicBool::new(false),
             gone: Completion::try_new()?,
-            speaker_mask: AtomicU32::new(0),
+            speaker_mask: AtomicU32::new(format::initial_speaker_mask(request.channel_count)),
             state: Mutex::try_new(EndpointState {
                 owner: Some(owner),
                 ready: false,
