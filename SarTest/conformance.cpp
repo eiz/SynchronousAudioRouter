@@ -1414,12 +1414,10 @@ void packetCases(Report& report, const std::wstring& path)
 
     // What the rules of section 8 make of the packets written so far.
     const int64_t kPacket = 480;
-    int64_t writes = 0, last = -1, lost = 0;
+    int64_t writes = 0, lost = 0;
     uint64_t heard = 0;
-    double lastWrite = 0.0;
     auto startOver = [&] {
         writes = lost = 0;
-        last = -1;
         heard = 0;
     };
 
@@ -1445,12 +1443,9 @@ void packetCases(Report& report, const std::wstring& path)
 
         info.PacketNumber = number;
 
-        // The first packet again at once is still the same packet.
-        writes += !(writes == 1 && last == (int64_t)number && nowMs() - lastWrite < 5.0);
-        lastWrite = nowMs();
-        last = number;
-        lost = writes - last;
-
+        // This process opened the pin, so to the driver it is the audio
+        // engine with a shared-mode stream, and every packet counts.
+        lost = ++writes - (int64_t)number;
         return rt(KSPROPERTY_RTAUDIO_SETWRITEPACKET, KSPROPERTY_TYPE_SET, &info, sizeof(info));
     };
     auto allocate = [&](ULONG bytes, ULONG notifications, KSRTAUDIO_BUFFER *buffer) {
@@ -1608,8 +1603,7 @@ void packetCases(Report& report, const std::wstring& path)
     setState(KSSTATE_ACQUIRE);
     setState(KSSTATE_PAUSE);
 
-    // The start of an exclusive-mode stream: packet 1, and at once again.
-    write(1);
+    // The audio engine's first packet can come just before the stream runs.
     write(1);
     setState(KSSTATE_RUN);
     publish(generation, 1504 + 1440, 666666);

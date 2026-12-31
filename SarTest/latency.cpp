@@ -306,6 +306,12 @@ Measurement measureStream(
         hr = fill(bufferFrames);
     }
 
+    // A client may have its first buffer ready well ahead of the start. In
+    // exclusive mode Windows tells the driver of it then.
+    if (exclusive) {
+        Sleep(20);
+    }
+
     if (SUCCEEDED(hr)) {
         stage = "Start";
         hr = client->Start();

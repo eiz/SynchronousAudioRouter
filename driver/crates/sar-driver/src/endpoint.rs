@@ -44,7 +44,7 @@ use ntk::{
     registry::{RegistryKey, KEY_CREATE_SUB_KEY, KEY_SET_VALUE},
     section::UserView,
     sync::{Completion, Mutex},
-    time::{performance_counter, performance_frequency},
+    time::performance_counter,
     Guid,
 };
 use ntstatus::{IoStatus, NtStatus};
@@ -57,7 +57,7 @@ use sar_core::{
     format::{self, EndpointFormat, PinAudioRange},
     layout::CELL_SIZE,
     notify::{Notification, NotificationQueue, Pushed},
-    presentation::{self, Packets, Published, Write},
+    presentation::{self, Packets, Published},
     properties::{self, BufferRequest},
     registers::{Event, StreamState, GENERATION_RUNNING},
     registry::{InterfaceValue, ValueData, INTERFACE_VALUES, MSEP_SUBKEY_PATH},
@@ -149,12 +149,11 @@ struct Reported {
     /// What the host had published when the stream was last stopped. It
     /// counts for as long as a stream is open; Windows, from the last stop.
     base: AtomicU64,
-    /// How often Windows has said since then that it wrote a packet, which
-    /// it was last and when, and the packets of audio it has lost
-    /// ([`presentation::lost_packets`]).
+    /// How often Windows has said since then that it wrote a packet, what
+    /// that is counted from ([`presentation::writes_before_first`]), and the
+    /// packets of audio it has lost ([`presentation::lost_packets`]).
     writes: AtomicU32,
-    last_number: AtomicU32,
-    last_time: AtomicU64,
+    writes_before_first: AtomicU32,
     lost: AtomicI32,
     /// The furthest position Windows has been told since then: the next one
     /// is not to be before it.
@@ -180,8 +179,7 @@ impl Reported {
             running: AtomicBool::new(false),
             base: AtomicU64::new(0),
             writes: AtomicU32::new(0),
-            last_number: AtomicU32::new(0),
-            last_time: AtomicU64::new(0),
+            writes_before_first: AtomicU32::new(0),
             lost: AtomicI32::new(0),
             heard: AtomicU64::new(0),
             late: AtomicU32::new(0),
@@ -192,9 +190,19 @@ impl Reported {
     /// `base` frames before.
     fn start_over(&self, base: u64) {
         self.base.store(base, Ordering::Relaxed);
-        self.writes.store(0, Ordering::Relaxed);
+        self.writes
+            .store(self.writes_before_first.load(Ordering::Relaxed), Ordering::Relaxed);
         self.lost.store(0, Ordering::Relaxed);
         self.heard.store(0, Ordering::Relaxed);
+    }
+
+    /// The stream has its buffer, and nothing has been written to it yet.
+    /// `exclusive` says whose stream it is.
+    fn set_buffer(&self, packets: Option<Packets>, exclusive: bool) {
+        let before_first = presentation::writes_before_first(exclusive);
+        self.writes_before_first.store(before_first, Ordering::Relaxed);
+        self.writes.store(before_first, Ordering::Relaxed);
+        self.packets.store(Packets::to_word(packets), Ordering::Release);
     }
 
     /// The packets of the stream's buffer; `None` if it has no buffer yet, or
@@ -226,17 +234,9 @@ impl Reported {
 
     /// Windows says it wrote packet `number`. One stream's packets are
     /// written by one thread, one after another.
-    fn count_write(&self, number: u32, packets: &Packets, sample_rate: u32) {
-        let write = Write { number, time: performance_counter() };
-        let last = Write {
-            number: self.last_number.swap(number, Ordering::Relaxed),
-            time: self.last_time.swap(write.time, Ordering::Relaxed),
-        };
-        let mut writes = self.writes.load(Ordering::Relaxed);
-        if !presentation::is_repeated(write, last, writes, packets, performance_frequency(), sample_rate) {
-            writes = writes.wrapping_add(1);
-            self.writes.store(writes, Ordering::Relaxed);
-        }
+    fn count_write(&self, number: u32) {
+        let writes = self.writes.load(Ordering::Relaxed).wrapping_add(1);
+        self.writes.store(writes, Ordering::Relaxed);
         self.lost.store(presentation::lost_packets(writes, number), Ordering::Relaxed);
     }
 }
@@ -903,7 +903,7 @@ impl Endpoint {
         let number = presentation::written_packet(value).ok_or(NtStatus::INVALID_PARAMETER)?;
         // Before the host's position, which it may not be possible to read:
         // Windows has produced a packet of audio whatever the answer is.
-        reported.count_write(number, &packets, self.section.layout().sample_rate);
+        reported.count_write(number);
         let taken = self.taken(reported)?;
         let written = packets.check_write(number, taken.frames, reported.running.load(Ordering::Acquire));
         if written.is_err() {
@@ -1012,7 +1012,16 @@ impl Endpoint {
                         if let Some(reported) = &self.reported {
                             let frame = (self.section.layout().sample_size * channels).max(1);
                             let packets = Packets::of(geometry.size / frame, request.notification_count);
-                            reported.packets.store(Packets::to_word(packets), Ordering::Release);
+                            // The audio engine opens the pin of a shared-mode
+                            // stream and writes it. An exclusive-mode client
+                            // writes its own, on a pin that another process
+                            // opened for it. The first view of the register
+                            // table is the opening process's.
+                            let exclusive = !stream
+                                .register_views
+                                .first()
+                                .is_some_and(UserView::is_in_current_process);
+                            reported.set_buffer(packets, exclusive);
                         }
                     } else {
                         failure = Some(NtStatus::INSUFFICIENT_RESOURCES);
