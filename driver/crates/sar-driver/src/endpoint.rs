@@ -728,7 +728,12 @@ impl Endpoint {
                     let counter = reported.counter.load(Ordering::Relaxed);
                     let taken = match self.section.published_position(self.index) {
                         Some(published) if published.generation >> 1 == counter => published.frames,
-                        _ => 0,
+                        // It has not taken anything from this stream yet.
+                        Some(_) => 0,
+                        // It was stopped in the middle of publishing. The
+                        // count is taken on entering the stopped state and
+                        // again on leaving it: the one before stands.
+                        None => reported.base.load(Ordering::Relaxed),
                     };
                     reported.start_over(taken);
                 }
