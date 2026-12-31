@@ -4,10 +4,8 @@
 
 The kernel driver of Synchronous Audio Router, written in Rust.
 
-It was written from a behavioral specification, without reference to the C++
-driver it replaces. The binary interface it shares with SAR's user-mode
-software is defined in `sar-core` for the driver and in
-`SynchronousAudioRouter/sar.h` for user mode.
+The binary interface it shares with SAR's user-mode software is defined in
+`sar-core` for the driver and in `SynchronousAudioRouter/sar.h` for user mode.
 
 Unlike the rest of this repository, everything under `driver/` is licensed
 under the MIT license ([LICENSE](LICENSE)).
@@ -16,7 +14,7 @@ under the MIT license ([LICENSE](LICENSE)).
 
 | Crate | Role |
 |---|---|
-| `sar-core` | Everything that needs no kernel API: wire formats, validation, section geometry, the register update rule, format matching, the notification queue's logic. No `unsafe`; unit-tested on the development machine. |
+| `sar-core` | Everything that doesn't need kernel APIs: wire formats, validation, section geometry, the register update rule, format matching, the notification queue's logic. No `unsafe`; unit-tested on the development machine. |
 | `ntstatus` | Status value types. |
 | `ks-sys` | Raw kernel streaming bindings, generated from `ks.h` and `ksmedia.h`. |
 | `ntx-sys` | The C shim for structured exception handling (`shim/seh.c`) and declarations no WDK header carries. |
@@ -64,9 +62,11 @@ change turns up goes here:
 [docs/history](docs/history) holds the documents from when the driver was
 first written. They are not maintained:
 
-- [behavior.md](docs/history/behavior.md): the specification. Comments that
-  cite a section ("section 8", "A.5") mean this document. New comments should
-  give the reason itself instead.
+- [behavior.md](docs/history/behavior.md): the specification. The Rust driver
+  was originally written based on this specification, without reference to the
+  C++ driver which it replaces. Comments that cite a section ("section 8",
+  "A.5") mean this document. New comments should give the reason itself
+  instead.
 - [SPEC-GAPS.md](docs/history/SPEC-GAPS.md): what the specification left open,
   and how each point was settled.
 - [PROVENANCE.md](docs/history/PROVENANCE.md): the sources consulted.
