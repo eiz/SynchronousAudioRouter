@@ -287,26 +287,6 @@ The device-wide list of endpoint identities (`SPEC-GAPS.md`, item 57) was
 removed afterwards by the integrator, at the owner's direction: a deletion,
 for which nothing was consulted.
 
-## The starting speaker mask (section 7)
-
-A later session, by an agent working under the same rules who had not worked
-on the driver before, made an endpoint's speaker mask start as section 7 now
-says (it started as zero for every endpoint). Consulted for that:
-
-| Source | What was taken |
-|---|---|
-| `docs/behavior.md`, sections 7 and 8 and Appendix A.9; the introduction, sections 1 and 2, "Create endpoint" in section 5 and sections 12 and 13 for context | The table of starting masks. |
-| `docs/SPEC-GAPS.md` (in part), this file and the driver's own sources | The conventions of the crates and of these notes. |
-| The brief for the task | What the mask used to start as, and which tests to write. Nothing about the existing driver. |
-| WDK 10.0.22621.0 `shared/ksmedia.h` | The names and values of the `SPEAKER_*` positions and `KSAUDIO_SPEAKER_*` arrangements that `sar-core` defines (`format.rs`), copied by hand. The arrangements come to the masks in the specification's table; those for 6 and 8 channels are `KSAUDIO_SPEAKER_5POINT1_SURROUND` and `KSAUDIO_SPEAKER_7POINT1_SURROUND`. A comment there calls `KSAUDIO_SPEAKER_5POINT1` and `KSAUDIO_SPEAKER_7POINT1`, which lack side speakers, obsolete. |
-
-No web page was fetched, no web search was made and no crate source was
-opened. The specification left nothing open for this change, so
-`SPEC-GAPS.md` has no item for it. Its mask for 6 channels was first `0x3F`
-(`KSAUDIO_SPEAKER_5POINT1`). The session reported the header's comment, the
-owner chose the current arrangement, and the specification and then the
-driver were changed to `0x60F`.
-
 ## Accidental exposure log
 
 - At session start the agent's context contained an automatically attached
@@ -413,31 +393,3 @@ For the session that kept `FsContext` empty:
 - The rig run of that work was started in the background with its output
   redirected into `rig-results/`; the notice naming the tooling's own
   output file under `/tmp/claude-1000/...` was not followed.
-
-For the session that set the starting speaker mask:
-
-- Its context, too, began with an automatically attached git status block
-  for `<the existing repository>`: a branch name, the name of the git user
-  and five commit subject lines. One names the specification change this
-  session implements; the others are about the installer, a test and two
-  merges. None describes how the existing driver is implemented. The block
-  was ignored. Nothing in that directory was read, listed or searched, and
-  no git command was run there. The context also held one line the owner had
-  written to the coordinating session, about which branch to start from.
-- The session's tooling again named the off-limits tree as its working
-  directory. Every shell command began with `cd <the workspace> &&`. A small
-  script that made the edits was kept under the workspace's ignored
-  `driver/target/` directory and deleted after use.
-- The tooling saved the output of one command, which printed this file, to
-  a file of its own under `<the agent's configuration directory>`, outside
-  the workspace. That file was not opened; this file was read again in
-  parts from the workspace.
-- When the session was continued, to name the masks by their `ksmedia.h`
-  constants, its context held three more lines the owner had written to the
-  coordinating session. One quotes this driver's own function and one asks
-  about progress. The third mentions that an "old version" hid a bug through
-  a wrong request status, without saying which program or which request. It
-  has no bearing on the speaker mask and nothing was done with it.
-- When it was continued again, for the mask for 6 channels, its context held
-  those three lines once more and one new one: the owner's decision to use
-  the arrangement Microsoft documents as current.
