@@ -175,7 +175,7 @@ impl Endpoint {
             section,
             withdrawing: AtomicBool::new(false),
             gone: Completion::try_new()?,
-            speaker_mask: AtomicU32::new(format::starting_speaker_mask(request.channel_count)),
+            speaker_mask: AtomicU32::new(format::initial_speaker_mask(request.channel_count)),
             state: Mutex::try_new(EndpointState {
                 owner: Some(owner),
                 ready: false,
