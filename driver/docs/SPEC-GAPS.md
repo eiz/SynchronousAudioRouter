@@ -1562,13 +1562,24 @@ with throwaway builds of this driver on Windows 10 (19045) and Windows 11
     eleven stalls of 15 ms, up to 70 ms after a single delay of 90. The error
     is the number of "set write packet" requests less the last packet number,
     for every start and every hiccup traced, so the driver adds that to the
-    position. One request has to be left out: an exclusive-mode stream begins
-    with two for packet 1, 0.7 to 1.5 ms apart. Either can come before the
-    stream runs or after, so they are told by the time between them. When a
-    shared-mode stream begins and the host does not, Windows writes packet 1
-    again as well, with new audio, but only after 8 ms and more. (Accepting the packet there is no room for would not help: its
+    position. (Accepting the packet there is no room for would not help: its
     audio has already replaced that of the packet two before it, which the
     host has not taken yet.)
+
+    One request has to be left out, the one for the buffer an exclusive-mode
+    client fills ahead of the start. The next one, made as soon as the stream
+    runs, is for packet 1 again, but in four of 268 traced starts the host had
+    taken a packet by then and it was for packet 2. Two other rules were tried
+    and are wrong. Looking for packet 1 twice within half a packet's time
+    misses those four, and every client that takes longer than that from its
+    first buffer to the start. Leaving out a request that comes before the
+    stream runs catches two in 112 shared-mode starts on Windows 11 as well,
+    where the audio engine's thread was 13 and 35 microseconds ahead of the
+    one that starts the stream.
+
+    What tells the two kinds of stream apart is who writes. In 228 traced
+    shared-mode starts the process that asked for the buffer had opened the
+    pin, and in 16 exclusive-mode ones it had not (see also item 51).
 
     Without packets the clock moves by up to two periods after the first
     stalls and then stays there. Both kinds of stream skip once for each

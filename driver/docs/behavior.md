@@ -775,10 +775,16 @@ it gives applications, which would be a packet or more further out each time.
 So the driver does. Windows produces one packet of audio for each "set write
 packet", failed or not, and the first is number 1; so when the *w*th since the
 stream left the stopped state has number *n*, it has lost *w* − *n* packets.
-That is negative if it has left numbers out. The second request does not count
-if it names the same packet as the first and comes less than half a packet's
-time after it: an exclusive-mode client writes its first packet twice when it
-starts.
+That is negative if it has left numbers out.
+
+The first request on an exclusive-mode stream does not count. It is for the
+buffer that the client fills ahead of the start, which Windows calls packet 1.
+The client fills the next one as soon as the stream runs, and that is packet 1
+again, in place of the first, or packet 2 if the host has taken a packet by
+then. In that case the first is heard after all, and everything after it a
+packet later. A stream is an exclusive-mode client's if the process that asks
+for its buffer is not the one that opened the pin: a shared-mode stream is
+opened and written by the audio engine.
 
 The position allows for a loss as soon as it happens, which is a little before
 the audio that follows it is heard.

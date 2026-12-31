@@ -153,33 +153,25 @@ impl Packets {
     }
 }
 
-/// One "set write packet" request.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Write {
-    /// The packet it names.
-    pub number: u32,
-    /// The performance counter when it was made.
-    pub time: u64,
-}
-
-/// Whether `write` is `last` made again, and not another packet of audio,
-/// when `writes` were made before it.
+/// What the count of writes starts from, so that the first makes it 1, or 0
+/// if the stream is an `exclusive`-mode client's.
 ///
-/// An exclusive-mode client writes its first packet twice when it starts, a
-/// millisecond or so apart. Windows also writes a packet again if the host
-/// does not begin, but not before a packet's time has nearly passed, and then
-/// it is the audio after it. `frequency` is the performance counter's, and
-/// `sample_rate` the stream's.
-pub fn is_repeated(write: Write, last: Write, writes: u32, packets: &Packets, frequency: u64, sample_rate: u32) -> bool {
-    // Within half a packet: time / frequency < frames / sample_rate / 2.
-    let soon = write.time.saturating_sub(last.time).saturating_mul(2 * u64::from(sample_rate))
-        < u64::from(packets.frames).saturating_mul(frequency);
-    writes == 1 && write.number == last.number && soon
+/// Such a client fills a buffer ahead of the start, which Windows calls
+/// packet 1, and the next as soon as the stream runs. That is packet 1 again,
+/// in place of the first, unless the host has taken a packet by then. So what
+/// it writes second belongs in packet 1, and the first came before.
+pub fn writes_before_first(exclusive: bool) -> u32 {
+    if exclusive {
+        // One less than 0: the count wraps.
+        u32::MAX
+    } else {
+        0
+    }
 }
 
 /// How many packets of audio Windows has produced and lost, once it has said
-/// `writes` times that it wrote a packet, the last time packet `number`.
-/// (A request that [`is_repeated`] does not count.)
+/// that it wrote a packet and that made `writes` of them, counted from
+/// [`writes_before_first`], the last being packet `number`.
 ///
 /// Windows produces one packet of audio for each time it says so, whatever
 /// the answer, and in the ordinary course the first is packet 1 and each is
@@ -434,7 +426,7 @@ mod tests {
 
     /// Plays a list of packet numbers and returns the packets lost after each.
     fn lost_after(numbers: &[u32]) -> Vec<i32> {
-        (1..).zip(numbers).map(|(writes, number)| lost_packets(writes, *number)).collect()
+        (writes_before_first(false) + 1..).zip(numbers).map(|(writes, number)| lost_packets(writes, *number)).collect()
     }
 
     #[test]
@@ -443,34 +435,6 @@ mod tests {
         assert_eq!(lost_packets(u32::MAX, u32::MAX), 0);
         assert_eq!(lost_packets(0, 0), 0, "both have wrapped");
         assert_eq!(lost_packets(1, u32::MAX), 2);
-    }
-
-    #[test]
-    fn the_first_packet_can_be_written_twice() {
-        let p = Packets::of(960, 2).unwrap();
-        // 10 MHz, 48 kHz: a packet is 10 ms, or 100,000 ticks.
-        let repeated = |number: u32, ms: f64, writes: u32| {
-            let last = Write { number: 1, time: 5_000_000 };
-            let write = Write { number, time: last.time + (ms * 10_000.0) as u64 };
-            is_repeated(write, last, writes, &p, 10_000_000, 48_000)
-        };
-        // Exclusive mode, as traced.
-        assert!(repeated(1, 0.7, 1));
-        assert!(repeated(1, 1.5, 1));
-        // Shared mode, with a host that does not begin.
-        assert!(!repeated(1, 8.4, 1));
-        assert!(!repeated(1, 22.3, 1));
-        // The next packet; and one that failed and is written again,
-        // which is never the first.
-        assert!(!repeated(2, 0.7, 1));
-        assert!(!repeated(1, 3.0, 2));
-        // Nothing was written before.
-        assert!(!repeated(1, 0.7, 0));
-        assert!(repeated(1, 4.99, 1) && !repeated(1, 5.0, 1));
-        // Whatever the clock says, it is only a comparison.
-        let (a, b) = (Write { number: 1, time: 0 }, Write { number: 1, time: u64::MAX });
-        assert!(!is_repeated(b, a, 1, &p, 10_000_000, 48_000));
-        assert!(is_repeated(a, b, 1, &p, 10_000_000, 48_000));
     }
 
     // The sequences below were traced on Windows 10 and 11, and the clock was
@@ -485,6 +449,25 @@ mod tests {
         assert_eq!(lost_after(&[1, 2, 3, 2, 3, 4]), [0, 0, 0, 2, 2, 2]);
         // For 200 ms: over and over.
         assert_eq!(lost_after(&[1, 2, 3, 2, 3, 2, 3]), [0, 0, 0, 2, 2, 4, 4]);
+    }
+
+    #[test]
+    fn an_exclusive_stream_begins_a_packet_earlier() {
+        let lost_after = |numbers: &[u32]| -> Vec<i32> {
+            let mut writes = writes_before_first(true);
+            let count = |number: &u32| {
+                writes = writes.wrapping_add(1);
+                lost_packets(writes, *number)
+            };
+            numbers.iter().map(count).collect()
+        };
+        // The second buffer goes over the first, which is never heard.
+        assert_eq!(lost_after(&[1, 1, 2, 3]), [-1, 0, 0, 0]);
+        // The host took a packet before the second was written. The first is
+        // heard as well, and all that follows a packet later.
+        assert_eq!(lost_after(&[1, 2, 3, 4]), [-1, -1, -1, -1]);
+        // Windows was late with the third.
+        assert_eq!(lost_after(&[1, 1, 3, 4]), [-1, 0, -1, -1]);
     }
 
     #[test]
