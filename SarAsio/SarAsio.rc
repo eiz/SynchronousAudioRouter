@@ -61,6 +61,36 @@ FONT 8, "MS Shell Dlg", 400, 0, 0
     PUSHBUTTON "&Remove", 1006,
         62, 154, 44, 14,
         0, WS_EX_LEFT
+    PUSHBUTTON "&Properties...", 1007,
+        110, 154, 56, 14,
+        0, WS_EX_LEFT
+}
+
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+IDD_CONFIG_ENDPOINT_PROPERTIES DIALOGEX 0, 0, 256, 118
+STYLE DS_SHELLFONT | WS_CAPTION | WS_POPUP | WS_SYSMENU | DS_MODALFRAME
+CAPTION "Endpoint Properties"
+FONT 8, "MS Shell Dlg", 400, 0, 0
+{
+    AUTOCHECKBOX "&Tell Windows how late this endpoint is heard", 1500,
+        8, 8, 240, 10
+    LTEXT "Video players then hold the picture back to match the sound.", 1501,
+        20, 21, 228, 10
+    LTEXT "Added &delay:", 1502,
+        20, 39, 48, 10
+    EDITTEXT 1503,
+        70, 37, 32, 12,
+        ES_LEFT | ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP
+    LTEXT "ms", 1504,
+        106, 39, 20, 10
+    LTEXT "What your DAW adds, for example with plugins, and anything after the hardware interface.", 1505,
+        20, 53, 228, 18
+    LTEXT "", 1506,
+        20, 75, 228, 18
+    DEFPUSHBUTTON "&OK", IDOK,
+        156, 98, 44, 14
+    PUSHBUTTON "&Cancel", IDCANCEL,
+        204, 98, 44, 14
 }
 
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL

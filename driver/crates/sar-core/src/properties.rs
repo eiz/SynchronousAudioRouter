@@ -178,6 +178,11 @@ pub fn hw_latency(out: &mut [u8]) -> Completion {
     fixed_reply(out, 12, |out| out.fill(0))
 }
 
+/// A reply that is the same however the request was made: `reply`, whole.
+pub fn bytes(out: &mut [u8], reply: &[u8]) -> Completion {
+    fixed_reply(out, reply.len(), |out| out.copy_from_slice(reply))
+}
+
 /// A 4-byte `BOOL`.
 pub fn boolean(out: &mut [u8], value: bool) -> Completion {
     fixed_reply(out, 4, |out| put_u32(out, 0, u32::from(value)))
@@ -286,6 +291,9 @@ mod tests {
         let mut out = [0xFFu8; 16];
         assert_eq!(hw_latency(&mut out), Completion::new(NtStatus::SUCCESS, 12));
         assert_eq!(&out[..12], &[0; 12]);
+        assert_eq!(bytes(&mut out, &[7, 8]), Completion::new(NtStatus::SUCCESS, 2));
+        assert_eq!(&out[..3], &[7, 8, 0]);
+        assert_eq!(bytes(&mut out[..1], &[7, 8]), Completion::new(NtStatus::BUFFER_TOO_SMALL, 2));
         assert_eq!(boolean(&mut out, true), Completion::new(NtStatus::SUCCESS, 4));
         assert_eq!(&out[..4], &[1, 0, 0, 0]);
         assert_eq!(speaker_mask(&mut out, 0x3F), Completion::new(NtStatus::SUCCESS, 4));

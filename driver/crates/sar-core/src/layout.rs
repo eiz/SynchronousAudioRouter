@@ -94,10 +94,11 @@ impl Layout {
         self.audio_area_size
     }
 
-    /// Size of the whole section: audio area plus one cell of registers.
+    /// Size of the whole section: audio area, one cell of registers and one
+    /// cell for the position table.
     pub fn section_size(&self) -> u32 {
-        // At most 2^27 + 2^16.
-        self.audio_area_size + CELL_SIZE
+        // At most 2^27 + 2^17.
+        self.audio_area_size + 2 * CELL_SIZE
     }
 
     /// Whole cells in the audio area; a trailing partial cell is unusable.
@@ -122,7 +123,8 @@ impl Layout {
         self.register_base() % CELL_SIZE
     }
 
-    /// Length of the register view: the lead-in plus the register cell.
+    /// Length of the register view: the lead-in plus the register cell. The
+    /// position table that follows is not in it.
     pub fn register_view_size(&self) -> u32 {
         self.register_view_delta() + CELL_SIZE
     }
@@ -244,7 +246,7 @@ mod tests {
             .unwrap();
         assert_eq!(l.audio_area_size(), 4096);
         assert_eq!(l.register_base(), 4096);
-        assert_eq!(l.section_size(), 4096 + 65_536);
+        assert_eq!(l.section_size(), 4096 + 2 * 65_536);
         assert_eq!(l.usable_cells(), 0);
         assert_eq!(l.register_view_offset(), 0);
         assert_eq!(l.register_view_delta(), 4096);
@@ -269,7 +271,7 @@ mod tests {
         let l = LayoutRequest { buffer_size: MAX_BUFFER_SIZE, ..request() }
             .validate()
             .unwrap();
-        assert_eq!(l.section_size(), MAX_BUFFER_SIZE + 65_536);
+        assert_eq!(l.section_size(), MAX_BUFFER_SIZE + 2 * 65_536);
         assert_eq!(l.usable_cells(), 2048);
     }
 
@@ -278,7 +280,7 @@ mod tests {
         let l = request().validate().unwrap();
         let bytes = LayoutReply::new(&l, 0x0000_7FFE_1234_0000).encode();
         assert_eq!(&bytes[0..8], &0x0000_7FFE_1234_0000u64.to_le_bytes());
-        assert_eq!(&bytes[8..12], &((1u32 << 20) + 65_536).to_le_bytes());
+        assert_eq!(&bytes[8..12], &((1u32 << 20) + 2 * 65_536).to_le_bytes());
         assert_eq!(&bytes[12..16], &(1u32 << 20).to_le_bytes());
     }
 }

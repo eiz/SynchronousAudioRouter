@@ -68,6 +68,8 @@ DEFINE_GUID(GUID_DEVINTERFACE_SYNCHRONOUSAUDIOROUTER,
 #define SAR_BUFFER_CELL_SIZE 65536
 #define SAR_MAX_ENDPOINT_COUNT \
     (SAR_BUFFER_CELL_SIZE / sizeof(SarEndpointRegisters))
+// The longest presentationDelay: ten seconds at the highest sample rate.
+#define SAR_MAX_PRESENTATION_DELAY (10 * SAR_MAX_SAMPLE_RATE)
 
 typedef struct SarCreateEndpointRequest
 {
@@ -76,6 +78,10 @@ typedef struct SarCreateEndpointRequest
     DWORD channelCount;
     WCHAR id[MAX_ENDPOINT_NAME_LENGTH+1];
     WCHAR name[MAX_ENDPOINT_NAME_LENGTH+1];
+    // Playback endpoints only: frames from when the host takes audio to when
+    // it is heard. If it isn't zero, Windows is told, and the host has to
+    // publish its position in a SarStreamPosition.
+    DWORD presentationDelay;
 } SarCreateEndpointRequest;
 
 typedef struct SarSetBufferLayoutRequest
@@ -108,12 +114,22 @@ typedef struct SarEndpointRegisters
 {
     ULONG generation;
     DWORD positionRegister;
-    DWORD reserved; //clockRegister;
+    DWORD latePackets; // Written by the driver: packets Windows wrote too late.
     DWORD bufferOffset;
     DWORD bufferSize;
     DWORD notificationCount;
     DWORD activeChannelCount;
 } SarEndpointRegisters;
+
+// How far the host has got with an endpoint's stream. The table of these
+// is the cell after the register table's, and only the host has it mapped.
+typedef struct SarStreamPosition
+{
+    ULONG sequence; // Odd while the host is writing the rest.
+    ULONG generation; // The stream's, from its registers.
+    ULONG64 frames; // Taken from the stream since it was opened.
+    ULONG64 time; // The performance counter when they had been.
+} SarStreamPosition;
 
 typedef struct SarNdisEnumerateResponseItem
 {

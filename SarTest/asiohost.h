@@ -21,6 +21,7 @@
 
 #include <unknwn.h>
 #include <atomic>
+#include <functional>
 #include <thread>
 
 #include "tinyasio.h"
@@ -85,6 +86,10 @@ public:
     bool running() const { return _running; }
     const AsioHostStats& stats() const { return _stats; }
     std::string toJson() const;
+
+    // Called on every tick with the first endpoint's first channel, if the
+    // samples are 32-bit integers. Set before start().
+    std::function<void(const int32_t *samples, long frames)> probe;
 
 private:
     static AsioHost *sInstance;

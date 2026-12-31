@@ -418,6 +418,14 @@ void AsioHost::onTick(long bufferIndex)
     long count = std::min(_stats.virtualInputs, _stats.virtualOutputs);
     size_t bytes = (size_t)_stats.bufferFrames * (size_t)_sampleSize;
 
+    if (probe && _sampleSize == 4) {
+        auto first = _infos[(size_t)_stats.physicalInputs].asioBuffers[index];
+
+        if (first) {
+            probe((const int32_t *)first, _stats.bufferFrames);
+        }
+    }
+
     for (long k = 0; k < count; ++k) {
         const AsioBufferInfo& in = _infos[(size_t)(_stats.physicalInputs + k)];
         const AsioBufferInfo& out = _infos[(size_t)(_totalInputs + _stats.physicalOutputs + k)];

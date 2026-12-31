@@ -5,9 +5,12 @@
 //! (section 5, section 7 "Identity", A.5, A.9).
 #![forbid(unsafe_code)]
 
+use core::num::NonZeroU32;
+
 use ntstatus::NtStatus;
 
 use crate::layout::{Layout, MAX_ENDPOINTS};
+use crate::presentation::MAX_PRESENTATION_DELAY;
 use crate::wire::{get_u16, get_u32};
 
 /// UTF-16 code units in the `id` and `name` arrays.
@@ -24,12 +27,15 @@ pub enum Direction {
     Playback,
 }
 
-/// The "create endpoint" input structure (A.5), 268 bytes, validated.
+/// The "create endpoint" input structure (A.5), 272 bytes, validated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointRequest {
     pub direction: Direction,
     pub index: u32,
     pub channel_count: u32,
+    /// Frames between the host's taking audio and its being heard, if the
+    /// endpoint is to report that to Windows. Never zero.
+    pub presentation_delay: Option<NonZeroU32>,
     id: [u16; NAME_UNITS],
     name: [u16; NAME_UNITS],
 }
@@ -52,7 +58,7 @@ fn until_nul(units: &[u16; NAME_UNITS]) -> &[u16] {
 
 impl EndpointRequest {
     /// Size of the input structure.
-    pub const SIZE: usize = 268;
+    pub const SIZE: usize = 272;
 
     /// Decodes and range-checks the structure.
     pub fn parse(bytes: &[u8; Self::SIZE]) -> Result<Self, NtStatus> {
@@ -66,10 +72,15 @@ impl EndpointRequest {
         if index >= MAX_ENDPOINTS || !(MIN_CHANNELS..=MAX_CHANNELS).contains(&channel_count) {
             return Err(NtStatus::INVALID_PARAMETER);
         }
+        let presentation_delay = NonZeroU32::new(get_u32(bytes, 268));
+        if presentation_delay.is_some_and(|delay| direction == Direction::Recording || delay.get() > MAX_PRESENTATION_DELAY) {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
         Ok(Self {
             direction,
             index,
             channel_count,
+            presentation_delay,
             id: read_name(bytes, 12),
             name: read_name(bytes, 140),
         })
@@ -225,8 +236,8 @@ mod tests {
         s.encode_utf16().collect()
     }
 
-    fn raw(ty: u32, index: u32, channels: u32, id: &str, name: &str) -> [u8; 268] {
-        let mut b = [0u8; 268];
+    fn raw(ty: u32, index: u32, channels: u32, id: &str, name: &str) -> [u8; 272] {
+        let mut b = [0u8; 272];
         put_u32(&mut b, 0, ty);
         put_u32(&mut b, 4, index);
         put_u32(&mut b, 8, channels);
@@ -282,6 +293,23 @@ mod tests {
             );
         }
         assert!(EndpointRequest::parse(&raw(1, 2339, 1, "a", "b")).is_ok());
+    }
+
+    #[test]
+    fn presentation_delay() {
+        let with = |ty: u32, delay: u32| {
+            let mut b = raw(ty, 0, 2, "a", "b");
+            put_u32(&mut b, 268, delay);
+            EndpointRequest::parse(&b).map(|r| r.presentation_delay.map(NonZeroU32::get))
+        };
+        assert_eq!(with(2, 0), Ok(None));
+        assert_eq!(with(2, 1), Ok(Some(1)));
+        assert_eq!(with(2, 1_920_000), Ok(Some(1_920_000)));
+        assert_eq!(with(2, 1_920_001), Err(NtStatus::INVALID_PARAMETER));
+        assert_eq!(with(2, u32::MAX), Err(NtStatus::INVALID_PARAMETER));
+        // Recording endpoints have none.
+        assert_eq!(with(1, 0), Ok(None));
+        assert_eq!(with(1, 1), Err(NtStatus::INVALID_PARAMETER));
     }
 
     #[test]

@@ -8,7 +8,9 @@
 pub mod offset {
     pub const GENERATION: u32 = 0;
     pub const POSITION: u32 = 4;
-    // 8: reserved, never written.
+    /// Counted by the driver on its own, never part of an update of the
+    /// record: see [`write_late_packets`](super::write_late_packets).
+    pub const LATE_PACKETS: u32 = 8;
     pub const BUFFER_OFFSET: u32 = 12;
     pub const BUFFER_SIZE: u32 = 16;
     pub const NOTIFICATION_COUNT: u32 = 20;
@@ -39,8 +41,8 @@ impl StreamState {
     }
 }
 
-/// The driver-visible fields of one record (the reserved field is left out
-/// because the driver never touches it).
+/// The fields of one record that belong to its stream (the count of late
+/// packets is the endpoint's, and is left out).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Record {
     pub generation: u32,
@@ -147,6 +149,13 @@ pub fn update_record<T: RegisterTable + ?Sized>(table: &T, index: u32, event: Ev
     new
 }
 
+/// Stores how many packets of endpoint `index` came at the wrong time. It is
+/// written outside every update of the record, which leaves it alone, so it
+/// needs no lock.
+pub fn write_late_packets<T: RegisterTable + ?Sized>(table: &T, index: u32, count: u32) {
+    table.write(record_offset(index) + offset::LATE_PACKETS, count);
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -243,7 +252,7 @@ mod tests {
     #[test]
     fn update_order_is_read_all_write_five_publish_generation() {
         let table = Mock::new(4);
-        // Record 2 starts with a stray reserved word, which must survive.
+        // Record 2 has a count of late packets, which must survive.
         table.words.borrow_mut()[2 * 7 + 2] = 0xAAAA_AAAA;
         let written = update_record(&table, 2, Event::StreamOpened { channels: 6 });
         assert_eq!(written.generation, 2);
@@ -273,6 +282,14 @@ mod tests {
         // Other records untouched.
         assert!(words[..14].iter().all(|w| *w == 0));
         assert!(words[21..].iter().all(|w| *w == 0));
+    }
+
+    #[test]
+    fn late_packets_touch_one_word() {
+        let table = Mock::new(4);
+        write_late_packets(&table, 3, 9);
+        assert_eq!(*table.log.borrow(), vec![("write", 3 * 28 + 8)]);
+        assert_eq!(table.words.borrow()[3 * 7 + 2], 9);
     }
 
     #[test]
