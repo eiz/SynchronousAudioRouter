@@ -39,6 +39,8 @@ struct AsioHostOptions
     // Watchdog: report a hang when a single driver call exceeds this.
     int phaseTimeoutSeconds = 30;
     bool enableSarAsioLog = true;
+    // Fail unless SAR offers buffers up to this size (0: don't check).
+    long expectedMaxFrames = 0;
 };
 
 struct AsioHostStats

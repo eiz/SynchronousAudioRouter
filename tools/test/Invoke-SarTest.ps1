@@ -903,8 +903,7 @@ if ($Scenarios -contains 'formats') {
         '--sarasio', "`"$sarAsio`"")
     try {
         foreach ($rate in 44100, 88200, 176400, 192000) {
-            # SarAsio does not accept an ASIO buffer longer than the audio engine's
-            # 10 ms period, so the clock's period follows the rate.
+            # 10 ms, the audio engine's own period, at every rate.
             $env:SAR_TEST_CLOCK_FRAMES = "$([int]($rate / 100))"
             $summary.scenarios += Invoke-Scenario "rate-$rate" (
                 $fmt + @('--rate', $rate, '--channels', 2, '--expect-format'))
@@ -943,6 +942,9 @@ if ($Scenarios -contains 'periods') {
     # endpoint, so these run the same one through several sizes. Two buffers
     # of 256 or 384 frames don't fit in 10 ms, and every stream gets a longer
     # period; with the small ones only a stream that asks gets a shorter one.
+    # From 512 frames on one buffer alone is longer than 10 ms (issues #40 and
+    # #140). The engine can't do more than 100 ms, so of the clock's sizes, up
+    # to 8192 frames, SAR has to offer those up to 4096.
     #
     # To change what Windows has kept, SarAsio has it look at the endpoint
     # again, which invalidates the streams that are open. The second run with
@@ -955,13 +957,17 @@ if ($Scenarios -contains 'periods') {
             @{ name = '384'; frames = 384; expect = 768; more = @('--max-discontinuities', 0) }
             @{ name = '384-again'; frames = 384; expect = 768; unchanged = $true }
             @{ name = '480'; frames = 480; expect = 480 }
+            @{ name = '512'; frames = 512; expect = 512; more = @('--max-discontinuities', 0) }
+            @{ name = '1024'; frames = 1024; expect = 1024; more = @('--max-discontinuities', 0) }
+            @{ name = '4096'; frames = 4096; expect = 4096; more = @('--max-discontinuities', 0) }
             @{ name = '256'; frames = 256; expect = 512 }
             @{ name = '96-shortest'; frames = 96; expect = 192; more = @('--engine-period', 'min') }
             @{ name = '32-shortest'; frames = 32; expect = 96; more = @('--engine-period', 'min') })) {
             $env:SAR_TEST_CLOCK_FRAMES = "$($case.frames)"
+            $env:SAR_TEST_CLOCK_MAX = '8192'
             $started = Get-Date
             $record = Invoke-Scenario "engine-period-$($case.name)" (
-                $periods + @('--expect-period', $case.expect) + @($case.more | Where-Object { $null -ne $_ }))
+                $periods + @('--expect-max-buffer', 4096, '--expect-period', $case.expect) + @($case.more | Where-Object { $null -ne $_ }))
             $record.refreshes = @(Get-ChildItem "$env:APPDATA\SynchronousAudioRouter\logs" -File -Recurse -ErrorAction SilentlyContinue |
                 Where-Object { $_.LastWriteTime -ge $started -and $_.Name -match '\.INFO\.' } |
                 Select-String -Pattern 'refreshing it' -SimpleMatch).Count
@@ -974,7 +980,7 @@ if ($Scenarios -contains 'periods') {
             $summary.scenarios += $record
         }
     } finally {
-        Remove-Item Env:SAR_TEST_CLOCK_FRAMES -ErrorAction SilentlyContinue
+        Remove-Item Env:SAR_TEST_CLOCK_FRAMES, Env:SAR_TEST_CLOCK_MAX -ErrorAction SilentlyContinue
     }
 }
 

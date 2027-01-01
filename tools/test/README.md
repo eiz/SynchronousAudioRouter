@@ -153,17 +153,19 @@ the current driver deliberately differs (specification, section 13).
 `formats` streams at sample rates, ASIO periods and channel counts the other
 scenarios never use (44.1 to 192 kHz, 64 to 256 frames, 4, 8 and 32
 channels), with a hardware interface whose samples are 32-bit float and one
-whose samples are 24-bit, and with 64 endpoints. SarAsio does not accept a period longer than the
-audio engine's 10 ms, so nothing longer is tried.
+whose samples are 24-bit, and with 64 endpoints. ASIO periods longer than the
+audio engine's 10 ms are in `periods`.
 
 `periods` runs one endpoint through several ASIO buffer sizes and checks the
 period Windows' audio engine uses on it. Two buffers have to fit in a period,
-so with 256 or 384 frames at 48 kHz it is longer than the usual 10 ms, and
-with small buffers a stream that asks (`--engine-period min`) gets a shorter
-one. Windows remembers an endpoint's periods, so after a change of buffer size
-SarAsio has the driver make it look again, which invalidates the endpoint's
-streams. `engine-period-384-again` keeps the size, and fails if SarAsio did
-that all the same.
+so with 256 or 384 frames at 48 kHz it is longer than the usual 10 ms, and with
+small buffers a stream that asks (`--engine-period min`) gets a shorter one.
+With 512 frames and more it is one buffer. The engine goes no higher than 100
+ms, so of the sizes up to 8192 frames that the clock offers here, SAR has to
+offer those up to 4096. Windows remembers an endpoint's periods, so after a
+change of buffer size SarAsio has the driver make it look again, which
+invalidates the endpoint's streams. `engine-period-384-again` keeps the size,
+and fails if SarAsio did that all the same.
 
 `bursts` runs the clock the way a hardware interface behaves that polls its
 device every 10 ms: it makes the callbacks those 10 ms amount to back to back
@@ -252,6 +254,7 @@ elevated process: without one Windows gives "high", and the log and the
 report's `priorityClass` say which it was.
 
 The clock reads `SAR_TEST_CLOCK_RATE`, `SAR_TEST_CLOCK_FRAMES`,
+`SAR_TEST_CLOCK_MAX` (offer powers of two from 64 up to this size),
 `SAR_TEST_CLOCK_INPUTS`, `SAR_TEST_CLOCK_OUTPUTS` and
 `SAR_TEST_CLOCK_SAMPLES` (`int32`, `int24` or `float32`, the sample type of
 its channels) from the environment, and `SAR_TEST_CLOCK_BURST`: a device
