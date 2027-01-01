@@ -271,7 +271,7 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     };
 
     // May the endpoint be created at all? Decided under the control
-    // handle's lock, which is then released: creating the filter factories
+    // handle's lock, which is then released: creating the filter factory
     // takes tens of milliseconds, and other requests on this handle (a
     // "wait for notification events" above all) are not to be held up by
     // it (section 14).
@@ -305,9 +305,9 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
         Err(status) => return irp.complete(status),
     };
 
-    // The endpoint joins the handle's endpoints before its factories exist.
+    // The endpoint joins the handle's endpoints before its factory exists.
     // That reserves its index, and it lets a close of the handle that comes
-    // while the factories are being created see the endpoint and wait for
+    // while the factory is being created see the endpoint and wait for
     // it to be undone.
     let failed = {
         let mut state = control.state.lock();
@@ -327,8 +327,8 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
         return irp.complete(status);
     }
 
-    // The factories are created with no lock of the driver's held.
-    if let Err(status) = Endpoint::create_factories(&endpoint, ks_device) {
+    // The factory is created with no lock of the driver's held.
+    if let Err(status) = Endpoint::create_factory(&endpoint, ks_device) {
         control.forget_endpoint(&endpoint);
         return irp.complete(status);
     }

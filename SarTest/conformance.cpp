@@ -1243,6 +1243,7 @@ std::wstring enabledWaveFilter(const std::wstring& endpointId)
     }
 
     std::wstring wanted = L"\\" + endpointId + L"_";
+    std::wstring found;
 
     for (const wchar_t *p = buffer.data(); *p; p += wcslen(p) + 1) {
         std::wstring path = p;
@@ -1252,12 +1253,19 @@ std::wstring enabledWaveFilter(const std::wstring& endpointId)
             c = (wchar_t)towlower(c);
         }
 
-        if (folded.find(wanted) != std::wstring::npos && folded.find(L"_topology") == std::wstring::npos) {
+        if (folded.find(wanted) == std::wstring::npos) {
+            continue;
+        }
+
+        // Drivers up to 0.14 had the stream on a second filter.
+        if (folded.find(L"_topology") == std::wstring::npos) {
             return path;
         }
+
+        found = path;
     }
 
-    return L"";
+    return found;
 }
 
 // Kernel streaming requests that carry a handle: a pin connection that names

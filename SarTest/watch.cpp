@@ -27,7 +27,7 @@ namespace SarTest {
 
 namespace {
 
-// KSCATEGORY_AUDIO: every SAR wave and topology filter is registered in it.
+// KSCATEGORY_AUDIO: every SAR filter is registered in it.
 const GUID kKsCategoryAudio =
     { 0x6994AD04, 0x93EF, 0x11D0, { 0xA3, 0xCC, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96 } };
 

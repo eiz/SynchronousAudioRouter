@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Itty Bitty Binaries, Inc.
 // SPDX-License-Identifier: MIT
 
-//! One endpoint: its two filter factories, its stream, and the property
+//! One endpoint: its filter factory, its stream, and the property
 //! requests Windows makes on it (sections 7, 8 and 9).
 //!
 //! # Locks (section 14)
@@ -12,12 +12,12 @@
 //! * A view of the section is mapped, and unmapped, with the lock released.
 //!   Whoever mapped one takes the lock again to hand it over, and if the
 //!   endpoint has changed meanwhile, removes it.
-//! * The two filter factories are not used under the lock. A thread that
-//!   has kernel streaming calls to make on them takes them out of the
-//!   endpoint's state, makes the calls, and puts them back or deletes them.
-//!   While they are out, nobody else can touch them; somebody who wants the
-//!   endpoint withdrawn meanwhile takes its owner away and waits for the
-//!   thread that has the factories to notice and delete them.
+//! * The filter factory is not used under the lock. A thread that has
+//!   kernel streaming calls to make on it takes it out of the endpoint's
+//!   state, makes the calls, and puts it back or deletes it. While it is
+//!   out, nobody else can touch it; somebody who wants the endpoint
+//!   withdrawn meanwhile takes its owner away and waits for the thread that
+//!   has the factory to notice and delete it.
 //! * A request that fails for what it says, not for the state of the
 //!   endpoint, fails before the lock is taken.
 #![forbid(unsafe_code)]
@@ -44,7 +44,7 @@ use sar_core::{
     buffer::{position_accuracy, stream_buffer_geometry},
     cells::CellRun,
     endpoint::{
-        reference_string, Direction, EndpointRequest, FilterKind, NameString, ReferenceString, WideString,
+        reference_string, Direction, EndpointRequest, NameString, ReferenceString, WideString,
     },
     format::{self, EndpointFormat, PinAudioRange},
     layout::CELL_SIZE,
@@ -56,7 +56,7 @@ use sar_core::{
 
 use crate::{
     control::NotifyQueue,
-    filters::{self, pin, same_guid, TopologyFilter, WaveFilter},
+    filters::{self, pin, same_guid, EndpointFilter},
     section::SharedSection,
 };
 
@@ -73,40 +73,22 @@ struct Stream {
     buffers: Vec<(CellRun, UserView)>,
 }
 
-/// An endpoint's two filter factories.
-struct Factories {
-    wave: FilterFactory,
-    topology: FilterFactory,
-}
-
-impl Factories {
-    /// Switches the interfaces of both off.
-    fn switch_off(&mut self) {
-        let _ = self.wave.set_enabled(false);
-        let _ = self.topology.set_enabled(false);
-    }
-
-    /// Deletes both, under the device mutex.
-    fn delete(self, guard: &DeviceGuard<'_>) {
-        self.wave.delete(guard);
-        self.topology.delete(guard);
-    }
+/// Switches a factory's interfaces off and deletes it, under the device mutex.
+fn remove_factory(mut factory: FilterFactory, guard: &DeviceGuard<'_>) {
+    let _ = factory.set_enabled(false);
+    factory.delete(guard);
 }
 
 struct EndpointState {
     /// The owning control handle's notification queue; `None` once the
     /// endpoint has been withdrawn ("marked as having no owner").
     owner: Option<Shared<NotifyQueue>>,
-    /// Set once both factories exist and their interface paths are known.
-    /// No filter can be opened before.
+    /// Set once the factory exists. No filter can be opened before.
     ready: bool,
-    /// The factories, while no thread has kernel streaming calls to make on
-    /// them (module documentation). `None` before they exist, while a
-    /// thread has them, and once they have been deleted.
-    factories: Option<Factories>,
-    /// Interface paths of the two filters, for the physical connections.
-    wave_link: Vec<u16>,
-    topology_link: Vec<u16>,
+    /// The factory, while no thread has kernel streaming calls to make on
+    /// it (module documentation). `None` before it exists, while a thread
+    /// has it, and once it has been deleted.
+    factory: Option<FilterFactory>,
     stream: Option<Stream>,
 }
 
@@ -119,26 +101,25 @@ impl EndpointState {
 
 /// One endpoint.
 ///
-/// It is shared by the control handle that created it and by its two filter
-/// factories, each of which keeps a reference for as long as the factory or
-/// a filter or pin opened from it exists. So it is released, and with it its
-/// hold on the section, once it has been withdrawn (the control handle lets
-/// go, the factories are deleted) and the last filter and pin a client had
-/// open on it has been closed (section 11, "What is released, and when").
+/// It is shared by the control handle that created it and by its filter
+/// factory, which keeps a reference for as long as the factory or a filter or
+/// pin opened from it exists. So it is released, and with it its hold on the
+/// section, once it has been withdrawn (the control handle lets go, the
+/// factory is deleted) and the last filter and pin a client had open on it
+/// has been closed (section 11, "What is released, and when").
 pub struct Endpoint {
     direction: Direction,
     index: u32,
     channel_count: u32,
     id: NameString,
     name: NameString,
-    wave_reference: ReferenceString,
-    topology_reference: ReferenceString,
+    reference: ReferenceString,
     section: Shared<SharedSection>,
     /// Set when the endpoint is about to be withdrawn: nothing new is begun
     /// on it from then on.
     withdrawing: AtomicBool,
-    /// Set when the endpoint's factories are gone (or it turned out that
-    /// there would never be any).
+    /// Set when the endpoint's factory is gone (or it turned out that there
+    /// would never be one).
     gone: Completion,
     /// The speaker mask: per endpoint, the usual arrangement for its channel
     /// count to begin with (section 7).
@@ -152,7 +133,7 @@ fn not_found() -> IoStatus {
 
 impl Endpoint {
     /// Allocates an endpoint. Nothing of it exists in kernel streaming yet;
-    /// see [`create_factories`](Self::create_factories).
+    /// see [`create_factory`](Self::create_factory).
     pub fn try_new(
         request: &EndpointRequest,
         section: Shared<SharedSection>,
@@ -161,17 +142,14 @@ impl Endpoint {
         let layout = *section.layout();
         let id = NameString::from_units(request.id()).ok_or(NtStatus::INVALID_PARAMETER)?;
         let name = NameString::from_units(request.name()).ok_or(NtStatus::INVALID_PARAMETER)?;
-        let wave_reference = reference_string(id.as_units(), request.channel_count, &layout, FilterKind::Wave)?;
-        let topology_reference =
-            reference_string(id.as_units(), request.channel_count, &layout, FilterKind::Topology)?;
+        let reference = reference_string(id.as_units(), request.channel_count, &layout)?;
         Shared::try_new(Self {
             direction: request.direction,
             index: request.index,
             channel_count: request.channel_count,
             id,
             name,
-            wave_reference,
-            topology_reference,
+            reference,
             section,
             withdrawing: AtomicBool::new(false),
             gone: Completion::try_new()?,
@@ -179,101 +157,64 @@ impl Endpoint {
             state: Mutex::try_new(EndpointState {
                 owner: Some(owner),
                 ready: false,
-                factories: None,
-                wave_link: Vec::new(),
-                topology_link: Vec::new(),
+                factory: None,
                 stream: None,
             })?,
         })
     }
 
-    /// Creates the endpoint's two filter factories. Nothing is visible to
-    /// Windows yet: the device interfaces are off until
-    /// [`publish`](Self::publish).
+    /// Creates the endpoint's filter factory. Nothing is visible to Windows
+    /// yet: the device interfaces are off until [`publish`](Self::publish).
     ///
     /// Called once, by the thread that handles the create request, with no
     /// lock held. On failure nothing of the endpoint is left in kernel
     /// streaming; that includes the case that the endpoint lost its owner
     /// meanwhile (`STATUS_FILE_CLOSED`).
-    pub fn create_factories(endpoint: &Shared<Self>, device: &Device) -> Result<(), NtStatus> {
+    pub fn create_factory(endpoint: &Shared<Self>, device: &Device) -> Result<(), NtStatus> {
         let created = if endpoint.withdrawing.load(Ordering::Acquire) {
             // The control handle has closed already: nothing is created.
             Err(NtStatus::FILE_CLOSED)
         } else {
-            Self::build_factories(endpoint, device)
+            Self::build_factory(endpoint, device)
         };
-        let (status, factories) = match created {
-            Ok((factories, wave_link, topology_link)) => {
+        let (status, factory) = match created {
+            Ok(factory) => {
                 let mut state = endpoint.state.lock();
                 if state.owner.is_some() {
-                    state.wave_link = wave_link;
-                    state.topology_link = topology_link;
-                    state.factories = Some(factories);
+                    state.factory = Some(factory);
                     state.ready = true;
                     return Ok(());
                 }
                 // The control handle closed meanwhile, and its close is
-                // waiting for this thread to take the factories away.
-                (NtStatus::FILE_CLOSED, Some(factories))
+                // waiting for this thread to take the factory away.
+                (NtStatus::FILE_CLOSED, Some(factory))
             }
             Err(status) => (status, None),
         };
         endpoint.disown();
-        endpoint.take_down(&device.lock(), factories);
+        endpoint.take_down(&device.lock(), factory);
         Err(status)
     }
 
-    /// The kernel streaming part of [`create_factories`](Self::create_factories),
+    /// The kernel streaming part of [`create_factory`](Self::create_factory),
     /// under one hold of the device mutex.
-    fn build_factories(endpoint: &Shared<Self>, device: &Device) -> Result<(Factories, Vec<u16>, Vec<u16>), NtStatus> {
+    fn build_factory(endpoint: &Shared<Self>, device: &Device) -> Result<FilterFactory, NtStatus> {
         let range = PinAudioRange::of(&endpoint.format());
-        // One hold of the device mutex from the first factory to the
-        // interface paths (section 14): Windows cannot open a filter of an
-        // endpoint that is half made, and the host's start is not slowed
-        // by the audio service working on its earlier endpoints in between.
         let guard = &device.lock();
-        let wave = filters::with_wave_spec(endpoint.direction, range, |spec| {
-            FilterFactory::create::<WaveFilter>(
+        let mut factory = filters::with_filter_spec(endpoint.direction, range, |spec| {
+            FilterFactory::create::<EndpointFilter>(
                 guard,
                 spec,
-                endpoint.wave_reference.as_units_with_nul(),
+                endpoint.reference.as_units_with_nul(),
                 endpoint.clone(),
             )
         })?;
-        let topology = filters::with_topology_spec(endpoint.direction, |spec| {
-            FilterFactory::create::<TopologyFilter>(
-                guard,
-                spec,
-                endpoint.topology_reference.as_units_with_nul(),
-                endpoint.clone(),
-            )
-        });
-        let topology = match topology {
-            Ok(topology) => topology,
-            Err(status) => {
-                wave.delete(guard);
-                return Err(status);
-            }
-        };
-        let mut factories = Factories { wave, topology };
-        // "Cached filter data" (A.9): kernel streaming writes each factory's
+        // "Cached filter data" (A.9): kernel streaming writes the factory's
         // `FilterData` value and medium cache from the factory's own
-        // descriptor, the wave factory first, before any interface is
-        // switched on. The results are not checked: a failure here does not
-        // fail the request.
-        let _ = factories.wave.update_cache_data();
-        let _ = factories.topology.update_cache_data();
-        let links = factories
-            .wave
-            .symbolic_link()
-            .and_then(|wave_link| Ok((wave_link, factories.topology.symbolic_link()?)));
-        match links {
-            Ok((wave_link, topology_link)) => Ok((factories, wave_link, topology_link)),
-            Err(status) => {
-                factories.delete(guard);
-                Err(status)
-            }
-        }
+        // descriptor, before any interface is switched on. The result is not
+        // checked: a failure here does not fail the request.
+        let _ = factory.update_cache_data();
+        Ok(factory)
     }
 
     pub fn index(&self) -> u32 {
@@ -299,9 +240,9 @@ impl Endpoint {
         }
     }
 
-    /// Whether a filter may be opened: not before the endpoint's factories
-    /// are both in place, and not once it has been withdrawn ("its filters
-    /// cannot be opened again").
+    /// Whether a filter may be opened: not before the endpoint's factory is
+    /// in place, and not once it has been withdrawn ("its filters cannot be
+    /// opened again").
     pub fn check_can_open_filter(&self) -> Result<(), NtStatus> {
         let state = self.state.lock();
         if state.ready && state.owner.is_some() {
@@ -311,50 +252,45 @@ impl Endpoint {
         }
     }
 
-    /// Writes the registry values of every interface instance of both
-    /// filters, then switches the interfaces on (section 7, A.10). Runs on
-    /// a system worker thread, with no lock of the driver's held, under one
-    /// hold of the device mutex.
+    /// Writes the registry values of every interface instance of the filter,
+    /// then switches the interfaces on (section 7, A.10). Runs on a system
+    /// worker thread, with no lock of the driver's held, under one hold of
+    /// the device mutex.
     ///
-    /// On failure the endpoint no longer exists: its factories have been
+    /// On failure the endpoint no longer exists: its factory has been
     /// deleted. `STATUS_FILE_CLOSED` if it lost its owner before or while
     /// it was published.
     pub fn publish(&self, device: &Device) -> Result<(), NtStatus> {
         let taken = {
             let mut state = self.state.lock();
             if state.owner.is_some() && !self.withdrawing.load(Ordering::Acquire) {
-                state.factories.take()
+                state.factory.take()
             } else {
                 None
             }
         };
-        let Some(mut factories) = taken else {
+        let Some(mut factory) = taken else {
             // The control handle closed while the request was queued, and
             // has withdrawn the endpoint or is about to.
             return Err(NtStatus::FILE_CLOSED);
         };
 
         // One hold of the device mutex for the whole publication (section
-        // 14): Windows finds both filters there when it first gets in.
-        //
-        // The topology filter is switched on first, so that when the wave
-        // filter (the one with the streaming pin) arrives, the whole path
-        // to the jack can be followed.
+        // 14): Windows finds the filter there when it first gets in.
         let guard = device.lock();
         let published = self
             .write_all_interface_values(device.physical_device_object())
-            .and_then(|()| factories.topology.set_enabled(true))
-            .and_then(|()| factories.wave.set_enabled(true));
+            .and_then(|()| factory.set_enabled(true));
 
         let (status, owner) = {
             let mut state = self.state.lock();
             match published {
                 Ok(()) if state.owner.is_some() => {
-                    state.factories = Some(factories);
+                    state.factory = Some(factory);
                     return Ok(());
                 }
                 // The control handle closed meanwhile, and its close is
-                // waiting for this thread to take the factories away.
+                // waiting for this thread to take the factory away.
                 Ok(()) => (NtStatus::FILE_CLOSED, None),
                 // "... or with the failure that stopped it, in which case
                 // no endpoint exists."
@@ -363,29 +299,21 @@ impl Endpoint {
         };
         drop(owner);
         self.withdrawing.store(true, Ordering::Release);
-        self.take_down(&guard, Some(factories));
+        self.take_down(&guard, Some(factory));
         Err(status)
     }
 
     fn write_all_interface_values(&self, pdo: &ntk::device::DeviceObject) -> Result<(), NtStatus> {
-        for category in filters::wave_categories(self.direction) {
-            self.write_interface_values(pdo, &category, self.wave_reference.as_units())?;
-        }
-        for category in filters::topology_categories() {
-            self.write_interface_values(pdo, &category, self.topology_reference.as_units())?;
+        for category in filters::categories(self.direction) {
+            self.write_interface_values(pdo, &category)?;
         }
         Ok(())
     }
 
-    fn write_interface_values(
-        &self,
-        pdo: &ntk::device::DeviceObject,
-        category: &Guid,
-        reference: &[u16],
-    ) -> Result<(), NtStatus> {
+    fn write_interface_values(&self, pdo: &ntk::device::DeviceObject, category: &Guid) -> Result<(), NtStatus> {
         // Kernel streaming registered the interface when the factory was
         // created; registering it again returns the same instance.
-        let interface = DeviceInterface::register(pdo, category, Some(reference))?;
+        let interface = DeviceInterface::register(pdo, category, Some(self.reference.as_units()))?;
         let key = interface.open_parameters_key(KEY_SET_VALUE | KEY_CREATE_SUB_KEY)?;
 
         // The endpoint property values live in the subkey MSEP\0. Failing to
@@ -442,8 +370,8 @@ impl Endpoint {
 
     /// Withdraws the endpoint (section 11): its interfaces are switched
     /// off, so Windows removes the endpoint; it is marked as having no
-    /// owner; and its factories are deleted so that the same identity can
-    /// be created again. Streams and filters that are still open keep
+    /// owner; and its factory is deleted so that the same identity can be
+    /// created again. Streams and filters that are still open keep
     /// working on the section until their clients close them.
     ///
     /// In that order: an endpoint that has lost its owner fails whatever
@@ -452,19 +380,19 @@ impl Endpoint {
     /// a closing handle's endpoints together (section 14).
     ///
     /// Returns `true` when that has been done. If another thread has the
-    /// factories (it is creating or publishing the endpoint), the endpoint
+    /// factory (it is creating or publishing the endpoint), the endpoint
     /// only loses its owner here and the result is `false`: that thread
     /// switches off and deletes what it has when it finds the endpoint
     /// without an owner, and [`wait_withdrawn`](Self::wait_withdrawn) waits
     /// for it.
     pub fn withdraw(&self, guard: &DeviceGuard<'_>) -> bool {
         self.announce_withdrawal();
-        let factories = self.state.lock().factories.take();
-        match factories {
-            Some(mut factories) => {
-                factories.switch_off();
+        let factory = self.state.lock().factory.take();
+        match factory {
+            Some(mut factory) => {
+                let _ = factory.set_enabled(false);
                 self.disown();
-                factories.delete(guard);
+                factory.delete(guard);
                 self.gone.set();
                 true
             }
@@ -475,21 +403,20 @@ impl Endpoint {
         }
     }
 
-    /// Returns when the endpoint's factories are gone, whoever deletes
-    /// them. Waits holding nothing, and only for an endpoint that has lost
-    /// its owner: otherwise nobody may ever delete them.
+    /// Returns when the endpoint's factory is gone, whoever deletes it.
+    /// Waits holding nothing, and only for an endpoint that has lost its
+    /// owner: otherwise nobody may ever delete it.
     pub fn wait_withdrawn(&self) {
         self.gone.wait();
     }
 
     /// Ends the existence in kernel streaming of an endpoint that has no
-    /// owner, on the thread that has its factories: switches their
-    /// interfaces off and deletes them, then lets go whoever waits for
-    /// that. With no factories, only the last.
-    fn take_down(&self, guard: &DeviceGuard<'_>, factories: Option<Factories>) {
-        if let Some(mut factories) = factories {
-            factories.switch_off();
-            factories.delete(guard);
+    /// owner, on the thread that has its factory: switches its interfaces
+    /// off and deletes it, then lets go whoever waits for that. With no
+    /// factory, only the last.
+    fn take_down(&self, guard: &DeviceGuard<'_>, factory: Option<FilterFactory>) {
+        if let Some(factory) = factory {
+            remove_factory(factory, guard);
         }
         self.gone.set();
     }
@@ -582,7 +509,7 @@ impl Endpoint {
     }
 
     pub fn intersect(&self, pin_id: u32, caller_range: &[u8]) -> Result<DataFormat, NtStatus> {
-        if pin_id != pin::WAVE_STREAMING {
+        if pin_id != pin::STREAMING {
             return Err(NtStatus::NO_MATCH);
         }
         // Intersection is a property request like the others: on a
@@ -595,17 +522,17 @@ impl Endpoint {
 
     // ---- Property requests ---------------------------------------------
 
-    pub fn wave_property(&self, target: Target<'_>, call: &PropertyCall<'_>, data: &mut [u8]) -> IoStatus {
+    pub fn property(&self, target: Target<'_>, call: &PropertyCall<'_>, data: &mut [u8]) -> IoStatus {
         match target {
-            Target::Filter if same_guid(&call.set, &guids::KSPROPSETID_Pin) => self.wave_pin_set(call, data),
-            Target::Node if same_guid(&call.set, &guids::KSPROPSETID_Audio) => self.wave_node(call, data),
+            Target::Filter if same_guid(&call.set, &guids::KSPROPSETID_Pin) => self.pin_set(call, data),
+            Target::Node if same_guid(&call.set, &guids::KSPROPSETID_Audio) => self.converter_node(call, data),
             Target::Pin(pin) if same_guid(&call.set, &guids::KSPROPSETID_RtAudio) => self.rt_audio(pin, call, data),
             _ => not_found(),
         }
     }
 
-    /// The standard pin property set on the wave filter.
-    fn wave_pin_set(&self, call: &PropertyCall<'_>, data: &mut [u8]) -> IoStatus {
+    /// The standard pin property set.
+    fn pin_set(&self, call: &PropertyCall<'_>, data: &mut [u8]) -> IoStatus {
         let Some(pin_id) = properties::pin_id(call.request) else {
             return IoStatus::status(NtStatus::INVALID_PARAMETER);
         };
@@ -614,13 +541,13 @@ impl Endpoint {
                 let state = self.state.lock();
                 if state.owner.is_none() {
                     not_found()
-                } else if pin_id == pin::WAVE_STREAMING {
+                } else if pin_id == pin::STREAMING {
                     properties::instance_counts(data, 1, u32::from(state.stream.is_some()))
                 } else {
                     properties::instance_counts(data, 0, 0)
                 }
             }
-            ids::KSPROPERTY_PIN_PROPOSEDATAFORMAT if pin_id == pin::WAVE_STREAMING => {
+            ids::KSPROPERTY_PIN_PROPOSEDATAFORMAT if pin_id == pin::STREAMING => {
                 // Nothing of the endpoint's changeable state goes into the
                 // answer, apart from whether it still has an owner.
                 if self.check_not_withdrawn().is_err() {
@@ -639,13 +566,11 @@ impl Endpoint {
                     properties::proposed_format(data, &format::default_format(&self.format(), mask))
                 }
             }
-            ids::KSPROPERTY_PIN_PHYSICALCONNECTION if pin_id == pin::WAVE_BRIDGE => {
-                let state = self.state.lock();
-                if state.owner.is_none() {
-                    not_found()
-                } else {
-                    properties::physical_connection(data, pin::TOPOLOGY_BRIDGE, &state.topology_link)
+            ids::KSPROPERTY_PIN_NAME if pin_id == pin::JACK => {
+                if self.check_not_withdrawn().is_err() {
+                    return not_found();
                 }
+                properties::pin_name(data, self.name.as_units())
             }
             // Not a property of that pin: it fails for what the request
             // says, without a look at the endpoint (section 14).
@@ -653,9 +578,9 @@ impl Endpoint {
         }
     }
 
-    /// The channel configuration of the wave filter's converter node.
-    fn wave_node(&self, call: &PropertyCall<'_>, data: &mut [u8]) -> IoStatus {
-        if call.id != ids::KSPROPERTY_AUDIO_CHANNEL_CONFIG || properties::node_id(call.request) != Some(pin::WAVE_NODE)
+    /// The channel configuration of the converter node.
+    fn converter_node(&self, call: &PropertyCall<'_>, data: &mut [u8]) -> IoStatus {
+        if call.id != ids::KSPROPERTY_AUDIO_CHANNEL_CONFIG || properties::node_id(call.request) != Some(pin::CONVERTER_NODE)
         {
             return not_found();
         }
@@ -901,35 +826,6 @@ impl Endpoint {
                 drop(notification);
                 NtStatus::INSUFFICIENT_RESOURCES
             }
-        }
-    }
-
-    /// The standard pin property set on the topology filter.
-    pub fn topology_property(&self, call: &PropertyCall<'_>, data: &mut [u8]) -> IoStatus {
-        if !same_guid(&call.set, &guids::KSPROPSETID_Pin) {
-            return not_found();
-        }
-        let Some(pin_id) = properties::pin_id(call.request) else {
-            return IoStatus::status(NtStatus::INVALID_PARAMETER);
-        };
-        match call.id {
-            ids::KSPROPERTY_PIN_NAME if pin_id == pin::TOPOLOGY_JACK => {
-                if self.check_not_withdrawn().is_err() {
-                    return not_found();
-                }
-                properties::pin_name(data, self.name.as_units())
-            }
-            ids::KSPROPERTY_PIN_PHYSICALCONNECTION if pin_id == pin::TOPOLOGY_BRIDGE => {
-                let state = self.state.lock();
-                if state.owner.is_none() {
-                    not_found()
-                } else {
-                    properties::physical_connection(data, pin::WAVE_BRIDGE, &state.wave_link)
-                }
-            }
-            // Not a property of that pin: it fails without a look at the
-            // endpoint.
-            _ => not_found(),
         }
     }
 }

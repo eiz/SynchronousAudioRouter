@@ -1,8 +1,15 @@
 // Copyright (c) 2026 Itty Bitty Binaries, Inc.
 // SPDX-License-Identifier: MIT
 
-//! The descriptions of an endpoint's two filters (section 7, A.9), and the
-//! kernel streaming callbacks, which all forward to [`Endpoint`].
+//! The description of an endpoint's filter (section 7, A.9), and the kernel
+//! streaming callbacks, which all forward to [`Endpoint`].
+//!
+//! One filter per endpoint, from the streaming pin to the jack. Releases up
+//! to 0.14 had two, a wave filter and a topology filter joined by a physical
+//! connection, as audio drivers built on port classes do. That costs Windows
+//! about twice as much: its endpoint builder is told of every interface in
+//! the audio category that comes or goes, and for each that goes it looks
+//! again at every endpoint the device ever had.
 #![forbid(unsafe_code)]
 
 use ks::{
@@ -79,23 +86,22 @@ const fn get_set(id: u32, min_property: u32, min_data: u32) -> PropertyItem {
     PropertyItem { id, get: true, set: true, min_property, min_data }
 }
 
-/// Wave filter, filter level: the standard pin property set (A.9).
-const WAVE_FILTER_PIN_PROPERTIES: [PropertyItem; 3] = [
+/// Filter level: the standard pin property set (A.9).
+const FILTER_PIN_PROPERTIES: [PropertyItem; 3] = [
     get(ids::KSPROPERTY_PIN_GLOBALCINSTANCES, ids::size::KSP_PIN, ids::size::KSPIN_CINSTANCES),
     get_set(ids::KSPROPERTY_PIN_PROPOSEDATAFORMAT, ids::size::KSP_PIN, 0),
-    // "standard": the sizes of ks.h's DEFINE_KSPROPERTY_ITEM_PIN_PHYSICALCONNECTION.
-    get(ids::KSPROPERTY_PIN_PHYSICALCONNECTION, ids::size::KSP_PIN, 0),
+    get_set(ids::KSPROPERTY_PIN_NAME, ids::size::KSP_PIN, 0),
 ];
 
-/// Wave filter, node 0: the standard audio property set.
-const WAVE_NODE_AUDIO_PROPERTIES: [PropertyItem; 1] = [get_set(
+/// The converter node: the standard audio property set.
+const NODE_AUDIO_PROPERTIES: [PropertyItem; 1] = [get_set(
     ids::KSPROPERTY_AUDIO_CHANNEL_CONFIG,
     ids::size::KSNODEPROPERTY,
     ids::size::KSAUDIO_CHANNEL_CONFIG,
 )];
 
-/// Wave filter, pin 0: the WaveRT property set.
-const WAVE_PIN_RTAUDIO_PROPERTIES: [PropertyItem; 10] = [
+/// The streaming pin: the WaveRT property set.
+const PIN_RTAUDIO_PROPERTIES: [PropertyItem; 10] = [
     get(ids::KSPROPERTY_RTAUDIO_BUFFER, ids::size::KSRTAUDIO_BUFFER_PROPERTY, ids::size::KSRTAUDIO_BUFFER),
     get(
         ids::KSPROPERTY_RTAUDIO_BUFFER_WITH_NOTIFICATION,
@@ -132,14 +138,8 @@ const WAVE_PIN_RTAUDIO_PROPERTIES: [PropertyItem; 10] = [
     ),
 ];
 
-/// Topology filter, filter level: the standard pin property set.
-const TOPOLOGY_FILTER_PIN_PROPERTIES: [PropertyItem; 2] = [
-    get_set(ids::KSPROPERTY_PIN_NAME, ids::size::KSP_PIN, 0),
-    get(ids::KSPROPERTY_PIN_PHYSICALCONNECTION, ids::size::KSP_PIN, 0),
-];
-
-/// The "pin capabilities changed" event, declared on the wave filter and on
-/// its streaming pin. The driver never raises it.
+/// The "pin capabilities changed" event, declared on the filter and on its
+/// streaming pin. The driver never raises it.
 const PINCAPS_EVENTS: [EventItem; 1] = [EventItem {
     id: ids::KSEVENT_PINCAPS_FORMATCHANGE,
     min_data: ids::size::KSEVENTDATA,
@@ -151,50 +151,45 @@ const ANALOG_RANGE: DataRange = DataRange::Plain {
     specifier: guids::KSDATAFORMAT_SPECIFIER_NONE,
 };
 
-/// Flags on both pins of the wave filter (A.9).
-const WAVE_PIN_FLAGS: u32 = ids::KSPIN_FLAG_DO_NOT_INITIATE_PROCESSING
+/// Flags on the streaming pin (A.9).
+const STREAMING_PIN_FLAGS: u32 = ids::KSPIN_FLAG_DO_NOT_INITIATE_PROCESSING
     | ids::KSPIN_FLAG_FRAMES_NOT_REQUIRED_FOR_PROCESSING
     | ids::KSPIN_FLAG_PROCESS_IF_ANY_IN_RUN_STATE
     | ids::KSPIN_FLAG_FIXED_FORMAT
     | ids::KSPIN_FLAG_DO_NOT_USE_STANDARD_TRANSPORT;
 
-/// Pin and node numbers of the two filters.
+/// Pin and node numbers of the filter.
+///
+/// The jack's pin number is part of an endpoint's identity to Windows (the
+/// volume and the default device are remembered by it), together with the
+/// filter's reference string: see `sar_core::endpoint::reference_string`.
 pub mod pin {
-    /// Wave filter: the streaming pin clients open.
-    pub const WAVE_STREAMING: u32 = 0;
-    /// Wave filter: the bridge to the topology filter.
-    pub const WAVE_BRIDGE: u32 = 1;
-    /// Topology filter: the bridge to the wave filter.
-    pub const TOPOLOGY_BRIDGE: u32 = 0;
-    /// Topology filter: the jack.
-    pub const TOPOLOGY_JACK: u32 = 1;
-    /// Wave filter: the converter node.
-    pub const WAVE_NODE: u32 = 0;
+    /// The streaming pin clients open.
+    pub const STREAMING: u32 = 0;
+    /// The jack.
+    pub const JACK: u32 = 1;
+    /// The converter node.
+    pub const CONVERTER_NODE: u32 = 0;
 }
 
 /// A node's input and output pin numbers in topology connections.
 const NODE_IN: u32 = 1;
 const NODE_OUT: u32 = 0;
 
-/// The data flow of the pin clients (or the wave filter) feed for playback.
-fn inward(direction: Direction) -> (DataFlow, DataFlow) {
+/// The data flow of the streaming pin and of the jack.
+fn data_flow(direction: Direction) -> (DataFlow, DataFlow) {
     match direction {
-        // (pin 0, pin 1)
         Direction::Playback => (DataFlow::In, DataFlow::Out),
         Direction::Recording => (DataFlow::Out, DataFlow::In),
     }
 }
 
-/// Builds the wave filter's description and hands it to `f`.
-pub fn with_wave_spec<R>(direction: Direction, range: PinAudioRange, f: impl FnOnce(&FilterSpec<'_>) -> R) -> R {
-    let (streaming_flow, bridge_flow) = inward(direction);
+/// Builds the filter's description and hands it to `f`.
+pub fn with_filter_spec<R>(direction: Direction, range: PinAudioRange, f: impl FnOnce(&FilterSpec<'_>) -> R) -> R {
+    let (streaming_flow, jack_flow) = data_flow(direction);
     let playback = direction == Direction::Playback;
 
-    let categories = [
-        guids::KSCATEGORY_AUDIO,
-        guids::KSCATEGORY_REALTIME,
-        if playback { guids::KSCATEGORY_RENDER } else { guids::KSCATEGORY_CAPTURE },
-    ];
+    let categories = categories(direction);
     let interfaces = [Interface {
         set: guids::KSINTERFACESETID_Standard,
         id: ids::KSINTERFACE_STANDARD_LOOPED_STREAMING,
@@ -210,7 +205,7 @@ pub fn with_wave_spec<R>(direction: Direction, range: PinAudioRange, f: impl FnO
         maximum_sample_frequency: range.maximum_sample_frequency,
     }];
     let analog = [ANALOG_RANGE];
-    let rtaudio = [PropertySet { set: guids::KSPROPSETID_RtAudio, items: &WAVE_PIN_RTAUDIO_PROPERTIES }];
+    let rtaudio = [PropertySet { set: guids::KSPROPSETID_RtAudio, items: &PIN_RTAUDIO_PROPERTIES }];
     let pincaps = [EventSet { set: guids::KSEVENTSETID_PinCapsChange, items: &PINCAPS_EVENTS }];
     let pins = [
         PinSpec {
@@ -220,7 +215,7 @@ pub fn with_wave_spec<R>(direction: Direction, range: PinAudioRange, f: impl FnO
             data_flow: streaming_flow,
             communication: Communication::Sink,
             category: Some(guids::KSCATEGORY_AUDIO),
-            flags: WAVE_PIN_FLAGS | if playback { ids::KSPIN_FLAG_RENDERER } else { 0 },
+            flags: STREAMING_PIN_FLAGS | if playback { ids::KSPIN_FLAG_RENDERER } else { 0 },
             instances_possible: 1,
             instances_necessary: 0,
             intersect: true,
@@ -230,32 +225,38 @@ pub fn with_wave_spec<R>(direction: Direction, range: PinAudioRange, f: impl FnO
             streaming: false,
             interfaces: &[],
             data_ranges: &analog,
-            data_flow: bridge_flow,
+            data_flow: jack_flow,
             communication: Communication::None,
-            category: Some(guids::KSCATEGORY_AUDIO),
-            flags: WAVE_PIN_FLAGS,
-            instances_possible: 1,
+            category: Some(if playback { guids::KSNODETYPE_SPEAKER } else { guids::KSNODETYPE_LINE_CONNECTOR }),
+            flags: 0,
+            instances_possible: 0,
             instances_necessary: 0,
             intersect: false,
             automation: Automation::NONE,
         },
     ];
-    let node_properties = [PropertySet { set: guids::KSPROPSETID_Audio, items: &WAVE_NODE_AUDIO_PROPERTIES }];
-    let nodes = [NodeSpec {
-        kind: if playback { guids::KSNODETYPE_DAC } else { guids::KSNODETYPE_ADC },
-        automation: Automation { properties: &node_properties, events: &[] },
-    }];
-    // Playback: pin 0 -> node -> pin 1. Recording: pin 1 -> node -> pin 0.
-    let (source, sink) = if playback {
-        (pin::WAVE_STREAMING, pin::WAVE_BRIDGE)
-    } else {
-        (pin::WAVE_BRIDGE, pin::WAVE_STREAMING)
-    };
-    let connections = [
-        Connection { from_node: ids::KSFILTER_NODE, from_pin: source, to_node: 0, to_pin: NODE_IN },
-        Connection { from_node: 0, from_pin: NODE_OUT, to_node: ids::KSFILTER_NODE, to_pin: sink },
+    let node_properties = [PropertySet { set: guids::KSPROPSETID_Audio, items: &NODE_AUDIO_PROPERTIES }];
+    // The converter, then volume and mute, which have no properties: they
+    // describe controls the endpoint does not have.
+    let nodes = [
+        NodeSpec {
+            kind: if playback { guids::KSNODETYPE_DAC } else { guids::KSNODETYPE_ADC },
+            automation: Automation { properties: &node_properties, events: &[] },
+        },
+        NodeSpec { kind: guids::KSNODETYPE_VOLUME, automation: Automation::NONE },
+        NodeSpec { kind: guids::KSNODETYPE_MUTE, automation: Automation::NONE },
     ];
-    let filter_properties = [PropertySet { set: guids::KSPROPSETID_Pin, items: &WAVE_FILTER_PIN_PROPERTIES }];
+    // Playback: pin 0 -> converter -> volume -> mute -> jack. Recording:
+    // jack -> volume -> mute -> converter -> pin 0.
+    let order = if playback { [0, 1, 2] } else { [1, 2, 0] };
+    let (source, sink) = if playback { (pin::STREAMING, pin::JACK) } else { (pin::JACK, pin::STREAMING) };
+    let connections = [
+        Connection { from_node: ids::KSFILTER_NODE, from_pin: source, to_node: order[0], to_pin: NODE_IN },
+        Connection { from_node: order[0], from_pin: NODE_OUT, to_node: order[1], to_pin: NODE_IN },
+        Connection { from_node: order[1], from_pin: NODE_OUT, to_node: order[2], to_pin: NODE_IN },
+        Connection { from_node: order[2], from_pin: NODE_OUT, to_node: ids::KSFILTER_NODE, to_pin: sink },
+    ];
+    let filter_properties = [PropertySet { set: guids::KSPROPSETID_Pin, items: &FILTER_PIN_PROPERTIES }];
     f(&FilterSpec {
         categories: &categories,
         pins: &pins,
@@ -265,62 +266,9 @@ pub fn with_wave_spec<R>(direction: Direction, range: PinAudioRange, f: impl FnO
     })
 }
 
-/// Builds the topology filter's description and hands it to `f`.
-pub fn with_topology_spec<R>(direction: Direction, f: impl FnOnce(&FilterSpec<'_>) -> R) -> R {
-    let (bridge_flow, jack_flow) = inward(direction);
-    let playback = direction == Direction::Playback;
-
-    let categories = [guids::KSCATEGORY_AUDIO, guids::KSCATEGORY_TOPOLOGY];
-    let analog = [ANALOG_RANGE];
-    let bridge_or_jack = |data_flow, category| PinSpec {
-        streaming: false,
-        interfaces: &[],
-        data_ranges: &analog,
-        data_flow,
-        communication: Communication::None,
-        category: Some(category),
-        flags: 0,
-        instances_possible: 0,
-        instances_necessary: 0,
-        intersect: false,
-        automation: Automation::NONE,
-    };
-    let pins = [
-        bridge_or_jack(bridge_flow, guids::KSCATEGORY_AUDIO),
-        bridge_or_jack(
-            jack_flow,
-            if playback { guids::KSNODETYPE_SPEAKER } else { guids::KSNODETYPE_LINE_CONNECTOR },
-        ),
-    ];
-    // Volume, then mute, in the direction of signal flow. Neither has
-    // properties: they describe controls the endpoint does not have.
-    let nodes = [
-        NodeSpec { kind: guids::KSNODETYPE_VOLUME, automation: Automation::NONE },
-        NodeSpec { kind: guids::KSNODETYPE_MUTE, automation: Automation::NONE },
-    ];
-    let (source, sink) = if playback {
-        (pin::TOPOLOGY_BRIDGE, pin::TOPOLOGY_JACK)
-    } else {
-        (pin::TOPOLOGY_JACK, pin::TOPOLOGY_BRIDGE)
-    };
-    let connections = [
-        Connection { from_node: ids::KSFILTER_NODE, from_pin: source, to_node: 0, to_pin: NODE_IN },
-        Connection { from_node: 0, from_pin: NODE_OUT, to_node: 1, to_pin: NODE_IN },
-        Connection { from_node: 1, from_pin: NODE_OUT, to_node: ids::KSFILTER_NODE, to_pin: sink },
-    ];
-    let filter_properties = [PropertySet { set: guids::KSPROPSETID_Pin, items: &TOPOLOGY_FILTER_PIN_PROPERTIES }];
-    f(&FilterSpec {
-        categories: &categories,
-        pins: &pins,
-        nodes: &nodes,
-        connections: &connections,
-        automation: Automation { properties: &filter_properties, events: &[] },
-    })
-}
-
-/// The device interface categories of the two filters, for writing the
+/// The device interface categories of the filter, for writing the
 /// per-interface registry values (A.10).
-pub fn wave_categories(direction: Direction) -> [Guid; 3] {
+pub fn categories(direction: Direction) -> [Guid; 3] {
     [
         guids::KSCATEGORY_AUDIO,
         guids::KSCATEGORY_REALTIME,
@@ -331,14 +279,10 @@ pub fn wave_categories(direction: Direction) -> [Guid; 3] {
     ]
 }
 
-pub fn topology_categories() -> [Guid; 2] {
-    [guids::KSCATEGORY_AUDIO, guids::KSCATEGORY_TOPOLOGY]
-}
+/// Kernel streaming callbacks of an endpoint's filter.
+pub struct EndpointFilter;
 
-/// Kernel streaming callbacks of an endpoint's wave filter.
-pub struct WaveFilter;
-
-impl FilterHandler for WaveFilter {
+impl FilterHandler for EndpointFilter {
     type Context = Endpoint;
 
     fn filter_create(endpoint: &Endpoint) -> Result<(), NtStatus> {
@@ -360,42 +304,10 @@ impl FilterHandler for WaveFilter {
     }
 
     fn property(endpoint: &Endpoint, target: Target<'_>, call: &PropertyCall<'_>, data: &mut [u8]) -> IoStatus {
-        endpoint.wave_property(target, call, data)
+        endpoint.property(target, call, data)
     }
 
     fn intersect(endpoint: &Endpoint, pin_id: u32, caller_range: &[u8]) -> Result<DataFormat, NtStatus> {
         endpoint.intersect(pin_id, caller_range)
-    }
-}
-
-/// Kernel streaming callbacks of an endpoint's topology filter. It has no
-/// streaming pin.
-pub struct TopologyFilter;
-
-impl FilterHandler for TopologyFilter {
-    type Context = Endpoint;
-
-    fn filter_create(endpoint: &Endpoint) -> Result<(), NtStatus> {
-        endpoint.check_can_open_filter()
-    }
-
-    fn filter_close(_endpoint: &Endpoint) {}
-
-    fn pin_create(_endpoint: &Endpoint, _pin: &Pin) -> Result<(), NtStatus> {
-        Err(NtStatus::NOT_SUPPORTED)
-    }
-
-    fn pin_close(_endpoint: &Endpoint, _pin: &Pin) {}
-
-    fn pin_set_state(_endpoint: &Endpoint, _pin: &Pin, _to: u32, _from: u32) -> Result<(), NtStatus> {
-        Err(NtStatus::NOT_SUPPORTED)
-    }
-
-    fn property(endpoint: &Endpoint, _target: Target<'_>, call: &PropertyCall<'_>, data: &mut [u8]) -> IoStatus {
-        endpoint.topology_property(call, data)
-    }
-
-    fn intersect(_endpoint: &Endpoint, _pin_id: u32, _caller_range: &[u8]) -> Result<DataFormat, NtStatus> {
-        Err(NtStatus::NO_MATCH)
     }
 }
