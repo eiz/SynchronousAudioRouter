@@ -38,11 +38,11 @@ param(
     # contention, fuzz, unload, device, browser, and bursts, stalls, soak and
     # video, which are not in the default list. Installation always runs.
     [string[]]$Scenarios = @('issues', 'conformance', 'matrix', 'race', 'kill', 'formats', 'delay', 'contention', 'fuzz', 'unload', 'device', 'browser'),
-    # Run every scenario with playback endpoints that report their delay to
-    # Windows, with this many milliseconds added. Windows then moves audio in
-    # packets instead of following the position register, so this is the whole
-    # suite on the driver's other path. -1: they report none.
-    [int]$ReportDelay = -1,
+    # Run every scenario with this extra delay, in milliseconds, set on the
+    # playback endpoints. They then report their delay to Windows, which moves
+    # audio in packets instead of following the position register, so this is
+    # the whole suite on the driver's other path. 0: they report none.
+    [int]$ReportDelay = 0,
     # How long each of the two soak scenarios streams.
     [int]$SoakSeconds = 600,
     [int]$RaceCycles = 10,
@@ -189,7 +189,7 @@ function Invoke-Scenario {
     $log = Join-Path $ResultsDir "$Name.log"
     $json = Join-Path $ResultsDir "$Name.json"
     $argList = @($Arguments) + @('--results', "`"$json`"")
-    if ($ReportDelay -ge 0 -and $argList -notcontains '--delay') { $argList += @('--delay', $ReportDelay) }
+    if ($ReportDelay -and $argList -notcontains '--delay') { $argList += @('--delay', $ReportDelay) }
     Write-Host "==> $Name : SarTest $($argList -join ' ')"
     # So that a SarTest that dies without writing results isn't given the
     # results of an earlier run.
@@ -548,7 +548,7 @@ public static class SarTestWindows {
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $lag = @{}
 
-    foreach ($case in @(@{ name = 'off'; delay = -1 }, @{ name = '150'; delay = 150 })) {
+    foreach ($case in @(@{ name = 'off'; delay = 0 }, @{ name = '150'; delay = 150 })) {
         $log = Join-Path $ResultsDir "video-sync-$($case.name).log"
         $json = Join-Path $ResultsDir "video-sync-$($case.name).json"
         Remove-Item $json -ErrorAction SilentlyContinue
@@ -693,7 +693,7 @@ if ($StartAfterUptimeMinutes -gt 0) {
 }
 
 $common = @('--sarasio', "`"$sarAsio`"", '--channels', $Channels)
-if ($ReportDelay -ge 0) {
+if ($ReportDelay) {
     $common += @('--delay', $ReportDelay)
     $summary.reportDelay = $ReportDelay
 }
@@ -971,18 +971,18 @@ if ($Scenarios -contains 'delay') {
     # evenly, where the host's position is in the middle of one most of the
     # time.
     $delay = @('delay', '--endpoints', 1, '--prefix', 'SarTestDelay', '--sarasio', "`"$sarAsio`"")
-    $summary.scenarios += Invoke-Scenario 'delay' ($delay + @('--delays', 'off,0,50,150,off,500', '--starts', 4))
+    $summary.scenarios += Invoke-Scenario 'delay' ($delay + @('--delays', '0,1,50,150,0,500', '--starts', 4))
     try {
         $env:SAR_TEST_CLOCK_LATENCY = '1200'
-        $summary.scenarios += Invoke-Scenario 'delay-hardware' ($delay + @('--delays', '0,20', '--shared-only'))
+        $summary.scenarios += Invoke-Scenario 'delay-hardware' ($delay + @('--delays', '1,20', '--shared-only'))
         Remove-Item Env:SAR_TEST_CLOCK_LATENCY
         foreach ($frames in 64, 128, 256) {
             $env:SAR_TEST_CLOCK_FRAMES = "$frames"
             $summary.scenarios += Invoke-Scenario "delay-period-$frames" (
-                $delay + @('--delays', 'off,100', '--starts', 6))
+                $delay + @('--delays', '0,100', '--starts', 6))
         }
         $env:SAR_TEST_CLOCK_FRAMES = '441'
-        $summary.scenarios += Invoke-Scenario 'delay-rate-44100' ($delay + @('--delays', 'off,100', '--rate', 44100, '--starts', 4))
+        $summary.scenarios += Invoke-Scenario 'delay-rate-44100' ($delay + @('--delays', '0,100', '--rate', 44100, '--starts', 4))
         # Buffers of at least three periods, which the driver has to ignore
         # for packets: Windows does not take them longer than its own period.
         # (Without packets shared-mode streams do not open with this.)
@@ -1018,7 +1018,7 @@ if ($Scenarios -contains 'stalls') {
         }
         Remove-Item Env:SAR_TEST_CLOCK_FRAMES
         $env:SAR_TEST_CLOCK_STALL = '40'
-        $summary.scenarios += Invoke-Scenario 'stall-40-no-delay' ($stall + @('--delays', 'off', '--tolerance', 25))
+        $summary.scenarios += Invoke-Scenario 'stall-40-no-delay' ($stall + @('--delays', 0, '--tolerance', 25))
     } finally {
         Remove-Item Env:SAR_TEST_CLOCK_STALL, Env:SAR_TEST_CLOCK_FRAMES -ErrorAction SilentlyContinue
     }
@@ -1033,7 +1033,7 @@ if ($Scenarios -contains 'soak') {
         -Timeout ($SoakSeconds + 300)
     $summary.scenarios += Invoke-Scenario 'soak-delay' (
         @('delay', '--endpoints', 1, '--prefix', 'SarTestSoak', '--sarasio', "`"$sarAsio`"", '--shared-only',
-          '--delays', $(if ($ReportDelay -ge 0) { $ReportDelay } else { 'off' }), '--clicks', (4 * $SoakSeconds))) `
+          '--delays', $ReportDelay, '--clicks', (4 * $SoakSeconds))) `
         -Timeout ($SoakSeconds + 300)
 }
 

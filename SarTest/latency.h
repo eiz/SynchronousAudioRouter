@@ -24,9 +24,8 @@ namespace SarTest {
 
 struct DelayOptions
 {
-    // Milliseconds added to the delay the endpoints report; negative: they
-    // report none. A host is started for each in turn, with the same
-    // endpoints.
+    // The endpoints' extra delay; with 0 they report none. A host is started
+    // for each in turn, with the same endpoints.
     std::vector<int> delaysMs;
     int clicks = 8;         // per stream, a quarter of a second apart
     int starts = 0;         // short streams started after the long ones

@@ -27,8 +27,7 @@ enum class EndpointType
     Recording
 };
 
-// The longest delay that can be added to an endpoint's, in milliseconds.
-const int kMaxAddedDelayMs = 5000;
+const int kMaxExtraDelayMs = 5000;
 
 struct EndpointConfig
 {
@@ -38,11 +37,10 @@ struct EndpointConfig
     int channelCount = 2;
     bool attachPhysical = false;
     int physicalChannelBase = 0;
-    // Playback endpoints: tell Windows how long after an application plays
-    // something it is heard, so that video players hold the picture back to
-    // match. That is the hardware interface's latency plus this much.
-    bool reportDelay = false;
-    int addedDelayMs = 0;
+    // Playback endpoints: how much later than the hardware interface knows
+    // the sound is heard. If it isn't 0, Windows is told the whole delay, so
+    // that video players hold the picture back to match.
+    int extraDelayMs = 0;
 
     bool load(picojson::object& obj);
     picojson::object save();

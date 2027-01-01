@@ -85,9 +85,9 @@ int usage()
         "      closed K times, and time every open and close of the first host's\n"
         "      playback filter; with --max-wait-ms, fail if one took longer while\n"
         "      the other host was being created or closed.\n"
-        "  SarTest delay [--delays off,0,50,150,off] [--clicks N] [--starts N]\n"
-        "      For each delay, run a host whose playback endpoint reports it and check\n"
-        "      that a stream's clock is behind by it: play clicks, and compare when the\n"
+        "  SarTest delay [--delays 0,1,50,150,0] [--clicks N] [--starts N]\n"
+        "      For each extra delay (0: none is reported), run a host and check that the\n"
+        "      clock of a stream is behind by it: play clicks, and compare when the\n"
         "      clock says each is heard with when the host got it. --starts adds that\n"
         "      many short streams; --shared-only leaves out the other kinds of stream,\n"
         "      --hog MS keeps every processor from Windows' audio thread for that long\n"
@@ -929,13 +929,12 @@ int cmdDelay(const Args& args)
 {
     EndpointLayout layout = EndpointLayout::fromArgs(args);
     DelayOptions options;
-    std::string list = narrow(args.get(L"delays", L"off,0,50,150,off"));
+    std::string list = narrow(args.get(L"delays", L"0,1,50,150,0"));
 
     for (size_t at = 0; at <= list.size();) {
         size_t comma = std::min(list.find(',', at), list.size());
-        std::string item = list.substr(at, comma - at);
 
-        options.delaysMs.push_back(item == "off" ? -1 : atoi(item.c_str()));
+        options.delaysMs.push_back(atoi(list.substr(at, comma - at).c_str()));
         at = comma + 1;
     }
 

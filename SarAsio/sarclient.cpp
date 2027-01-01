@@ -465,7 +465,7 @@ bool SarClient::setBufferLayout()
 // frames; zero if the endpoint isn't to report it.
 DWORD SarClient::presentationDelay(const EndpointConfig& endpoint)
 {
-    if (!endpoint.reportDelay || endpoint.type != EndpointType::Playback ||
+    if (!endpoint.extraDelayMs || endpoint.type != EndpointType::Playback ||
         !_positions) {
         return 0;
     }
@@ -475,9 +475,9 @@ DWORD SarClient::presentationDelay(const EndpointConfig& endpoint)
     // that of the end of the period, so the period counts as well.
     double delay = (double)_bufferConfig.periodFrameSize +
         max(_bufferConfig.outputLatency, 0) +
-        endpoint.addedDelayMs * _bufferConfig.sampleRate / 1000.0;
+        endpoint.extraDelayMs * _bufferConfig.sampleRate / 1000.0;
 
-    return (DWORD)min(max(delay, 1.0), (double)SAR_MAX_PRESENTATION_DELAY);
+    return (DWORD)min(delay, (double)SAR_MAX_PRESENTATION_DELAY);
 }
 
 void SarClient::logLatePackets()
@@ -520,7 +520,7 @@ bool SarClient::createEndpoints()
                 << request.presentationDelay << " frames ("
                 << _bufferConfig.periodFrameSize << " period, "
                 << _bufferConfig.outputLatency << " hardware, "
-                << endpoint.addedDelayMs << " ms added)";
+                << endpoint.extraDelayMs << " ms extra)";
         }
 
         // wcscpy_s would abort the host process on a value that doesn't fit.

@@ -633,7 +633,7 @@ std::string runDelay(const AsioHostOptions& base, const DelayOptions& delay, boo
     *passed = true;
     timeBeginPeriod(1);
 
-    for (int added : delay.delaysMs) {
+    for (int extra : delay.delaysMs) {
         AsioHostOptions options = base;
         OnsetDetector detector;
         FoundEndpoints found;
@@ -642,7 +642,7 @@ std::string runDelay(const AsioHostOptions& base, const DelayOptions& delay, boo
 
         // The same endpoints every time: what Windows remembers of one must
         // not decide how it treats it the next time.
-        options.layout.delayMs = added;
+        options.layout.delayMs = extra;
 
         if (!writeDriverConfig(options.layout, SAR_TEST_CLOCK_CLSID_STR, delay.minimumFrames,
                 configurationPath(), false)) {
@@ -666,11 +666,11 @@ std::string runDelay(const AsioHostOptions& base, const DelayOptions& delay, boo
 
         // Without a delay Windows takes a frame to be heard when the host has
         // got the period it is in, and the clicks are timed from its start.
-        double expected = added < 0 ? -periodMs :
-            hardwareLatencyMs(options, host.stats().bufferFrames) + added;
+        double expected = !extra ? -periodMs :
+            hardwareLatencyMs(options, host.stats().bufferFrames) + extra;
 
         logf("--- %s: expecting %.1f ms ---",
-            added < 0 ? "no delay reported" : (std::to_string(added) + " ms added").c_str(), expected);
+            !extra ? "no delay reported" : (std::to_string(extra) + " ms extra").c_str(), expected);
         Sleep(1500);
 
         auto measure = [&](Mode mode, int clicks, const char *what) {
@@ -687,7 +687,7 @@ std::string runDelay(const AsioHostOptions& base, const DelayOptions& delay, boo
             // The driver allows for a hiccup as soon as it happens, but what
             // was played before it is still to be heard. In a short stream
             // that is all there is.
-            if (added >= 0 && clicks < 8 && latePackets() != lateBefore) {
+            if (extra && clicks < 8 && latePackets() != lateBefore) {
                 judged = false;
             }
 
@@ -697,7 +697,7 @@ std::string runDelay(const AsioHostOptions& base, const DelayOptions& delay, boo
             // but not the typical one (below). With a delay the driver
             // allows for what Windows loses, and every stream has to be right,
             // at its end as well.
-            double slack = delay.toleranceMs + (added < 0 ? 20.0 : 0.0);
+            double slack = delay.toleranceMs + (!extra ? 20.0 : 0.0);
             double error = m.middle() - expected;
             bool right = !m.delays.empty() && fabs(error) <= slack && fabs(m.last() - expected) <= slack;
             long long late = latePackets() - lateBefore;
@@ -796,7 +796,7 @@ std::string runDelay(const AsioHostOptions& base, const DelayOptions& delay, boo
         long long late = latePackets();
         double typical = median(errors);
         bool typicalRight = !errors.empty() &&
-            fabs(typical) <= delay.toleranceMs + (added < 0 ? 10.0 : 0.0);
+            fabs(typical) <= delay.toleranceMs + (!extra ? 10.0 : 0.0);
 
         *passed = *passed && typicalRight;
         logf("  %-6s typically %+.1f ms from what was expected; packets at the wrong time: %lld",
@@ -807,7 +807,7 @@ std::string runDelay(const AsioHostOptions& base, const DelayOptions& delay, boo
 
         JsonObject row;
 
-        row.setInt("addedDelayMs", added)
+        row.setInt("extraDelayMs", extra)
             .setDouble("expectedMs", expected)
             .setDouble("typicalErrorMs", typical)
             .setInt("latePackets", late)

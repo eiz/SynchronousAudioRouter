@@ -72,8 +72,8 @@ bool writeDriverConfig(
             .setString("type", "playback")
             .setInt("channelCount", layout.channels);
 
-        if (layout.delayMs >= 0) {
-            playback.setBool("reportDelay", true).setInt("addedDelayMs", layout.delayMs);
+        if (layout.delayMs) {
+            playback.setInt("extraDelayMs", layout.delayMs);
         }
 
         recording.setString("id", layout.recordingId(pair))
