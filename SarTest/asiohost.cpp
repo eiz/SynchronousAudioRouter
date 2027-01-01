@@ -227,6 +227,13 @@ bool AsioHost::open()
     logf("Sample rate %.0f Hz, buffer %ld frames (min %ld, max %ld, granularity %ld)",
         sampleRate, preferredSize, minSize, maxSize, granularity);
 
+    if (_options.expectedMaxFrames && maxSize != _options.expectedMaxFrames) {
+        logf("The largest buffer offered is %ld frames; expected %ld",
+            maxSize, _options.expectedMaxFrames);
+        setPhase("idle");
+        return false;
+    }
+
     setPhase("getChannelInfo");
     _infos.clear();
 

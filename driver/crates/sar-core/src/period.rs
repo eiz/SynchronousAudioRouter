@@ -14,6 +14,13 @@
 
 use crate::wire::put_u32;
 
+/// Frames in the longest period the engine can have, 100 ms. Windows takes a
+/// longer minimum without complaint, and then fails every stream with
+/// `AUDCLNT_E_INVALID_DEVICE_PERIOD`.
+pub fn longest_engine_period(sample_rate: u32) -> u32 {
+    sample_rate / 10
+}
+
 /// Size of a `KSAUDIO_PACKETSIZE_CONSTRAINTS2`. The structure ends with an
 /// array of constraints for single signal processing modes, and its size
 /// includes one element even if, as here, there are none. Windows ignores a
@@ -65,6 +72,16 @@ mod tests {
         let value = constraints(768, 48_000).unwrap();
         assert_eq!(get_u32(&value, 0), 160_000, "16 ms");
         assert!(value[4..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn longest() {
+        assert_eq!(longest_engine_period(48_000), 4_800);
+        // 100 ms, never more.
+        for rate in MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE {
+            let value = constraints(longest_engine_period(rate), rate).unwrap();
+            assert!(get_u32(&value, 0) <= 1_000_000, "{rate}");
+        }
     }
 
     #[test]

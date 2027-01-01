@@ -421,7 +421,7 @@ void controlWorker(Shared& shared, Worker& self)
             layout.sampleSize = sane ? 1 + rng.below(4) : rng.interesting();
             layout.periodSizeBytes = sane ? 480 * layout.sampleSize : rng.interesting();
             layout.minimumFrameCount = rng.interesting();
-            layout.minimumEnginePeriod = rng.chance(50) ? 0 : sane ? 1 + rng.below(9600) : rng.interesting();
+            layout.minimumEnginePeriod = rng.chance(50) ? 0 : sane ? 1 + rng.below(4800) : rng.interesting();
             memcpy(input, &layout, sizeof(layout));
             inputLength = sizeof(layout);
             outputLength = sizeof(LayoutReply);

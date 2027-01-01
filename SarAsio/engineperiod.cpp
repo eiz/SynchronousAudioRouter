@@ -188,6 +188,11 @@ int minimumEnginePeriod(int asioFrames, int sampleRate)
     return asioFrames * (buffers > 2 ? buffers : 2);
 }
 
+int longestAsioBuffer(int sampleRate)
+{
+    return sampleRate / 10;
+}
+
 void EnginePeriodCheck::start(
     HANDLE device, const std::vector<EndpointConfig>& endpoints,
     int minimumFrames)

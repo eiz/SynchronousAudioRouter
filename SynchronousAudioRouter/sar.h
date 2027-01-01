@@ -98,9 +98,10 @@ typedef struct SarSetBufferLayoutRequest
     DWORD sampleSize;
     DWORD minimumFrameCount;
     // Frames in the shortest period Windows' audio engine may use on the
-    // endpoints, a second at most; 0 to leave it at Windows' 10 ms. Longer
-    // than that, it is the period the engine uses. Windows keeps the one it
-    // found when it first saw an endpoint: see SAR_REFRESH_ENDPOINT.
+    // endpoints, 100 ms at most, which is as long as it can be; 0 to leave it
+    // at Windows' 10 ms. Longer than that, it is the period the engine uses.
+    // Windows keeps the one it found when it first saw an endpoint: see
+    // SAR_REFRESH_ENDPOINT.
     DWORD minimumEnginePeriod;
 } SarSetBufferLayoutRequest;
 

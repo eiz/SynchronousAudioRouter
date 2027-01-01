@@ -21,6 +21,8 @@
 //
 //   SAR_TEST_CLOCK_RATE     sample rate in Hz        (default 48000)
 //   SAR_TEST_CLOCK_FRAMES   frames per callback      (default 480, 10 ms)
+//   SAR_TEST_CLOCK_MAX      largest buffer to offer: powers of two up to it,
+//                           from 64 (default: only SAR_TEST_CLOCK_FRAMES)
 //   SAR_TEST_CLOCK_INPUTS   dummy input channels     (default 2)
 //   SAR_TEST_CLOCK_OUTPUTS  dummy output channels    (default 2)
 //   SAR_TEST_CLOCK_SAMPLES  sample type of the channels: int32 (default),
@@ -116,6 +118,7 @@ public:
 
         _sampleRate = (double)envLong(L"SAR_TEST_CLOCK_RATE", 48000);
         _bufferFrames = envLong(L"SAR_TEST_CLOCK_FRAMES", 480);
+        _maxFrames = envLong(L"SAR_TEST_CLOCK_MAX", 0);
         _inputCount = envLong(L"SAR_TEST_CLOCK_INPUTS", 2);
         _outputCount = envLong(L"SAR_TEST_CLOCK_OUTPUTS", 2);
 
@@ -258,6 +261,13 @@ public:
     {
         *minSize = *maxSize = *preferredSize = _bufferFrames;
         *granularity = 0;
+
+        if (_maxFrames) {
+            *minSize = 64;
+            *maxSize = _maxFrames;
+            *granularity = -1;
+        }
+
         return AsioStatus::OK;
     }
 
@@ -525,6 +535,7 @@ private:
     std::string _error;
     double _sampleRate = 48000.0;
     long _bufferFrames = 480;
+    long _maxFrames = 0;
     long _inputCount = 2;
     long _outputCount = 2;
     AsioSampleType _sampleType = Int32LSB;

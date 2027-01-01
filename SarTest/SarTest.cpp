@@ -125,6 +125,8 @@ int usage()
         "                --engine-period min|default|FRAMES (open streams with\n"
         "                IAudioClient3 and ask for that period)\n"
         "                --expect-period FRAMES (fail streams with another one)\n"
+        "                --expect-max-buffer FRAMES (fail unless SAR offers ASIO\n"
+        "                buffers up to that size)\n"
         "                --settle S --max-reopens N --max-transition FRAMES\n"
         "\n"
         "Exit codes: 0 pass, 1 setup or usage error, 2 test failure.\n");
@@ -160,6 +162,7 @@ AsioHostOptions hostOptions(const Args& args, const EndpointLayout& layout)
     options.sampleRate = args.getDouble(L"rate", 48000.0);
     options.phaseTimeoutSeconds = args.getInt(L"phase-timeout", 30);
     options.enableSarAsioLog = !args.has(L"no-sarasio-log");
+    options.expectedMaxFrames = args.getInt(L"expect-max-buffer", 0);
     return options;
 }
 
