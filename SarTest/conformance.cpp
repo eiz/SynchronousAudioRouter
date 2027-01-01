@@ -497,8 +497,8 @@ void beforeLayoutCases(Report& report, const std::wstring& path, bool legacy)
     addBad("periodSizeBytes above bufferSize",
         [](LayoutRequest& r) { r.periodSizeBytes = r.bufferSize + 1; });
     if (!legacy) {
-        addBad("minimumEnginePeriod over a second",
-            [](LayoutRequest& r) { r.minimumEnginePeriod = r.sampleRate + 1; });
+        addBad("minimumEnginePeriod over 100 ms",
+            [](LayoutRequest& r) { r.minimumEnginePeriod = r.sampleRate / 10 + 1; });
     }
 
     for (auto& entry : bad) {

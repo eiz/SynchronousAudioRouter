@@ -7,6 +7,7 @@
 
 use ntstatus::NtStatus;
 
+use crate::period::longest_engine_period;
 use crate::wire::{get_u32, put_u32, put_u64};
 
 /// The memory page size the section's audio area is rounded up to (A.6).
@@ -62,8 +63,7 @@ impl LayoutRequest {
             && (MIN_SAMPLE_SIZE..=MAX_SAMPLE_SIZE).contains(&self.sample_size)
             && (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&self.sample_rate)
             && (1..=self.buffer_size).contains(&self.period_size_bytes)
-            // At most a second.
-            && self.minimum_engine_period <= self.sample_rate;
+            && self.minimum_engine_period <= longest_engine_period(self.sample_rate);
         if !ok {
             return Err(NtStatus::INVALID_PARAMETER);
         }
@@ -227,7 +227,7 @@ mod tests {
                 sample_rate: rate,
                 sample_size: bytes,
                 minimum_frame_count: u32::MAX,
-                minimum_engine_period: rate,
+                minimum_engine_period: rate / 10,
             };
             assert!(r.validate().is_ok(), "{r:?}");
         }
@@ -245,7 +245,7 @@ mod tests {
             LayoutRequest { period_size_bytes: 0, ..request() },
             LayoutRequest { period_size_bytes: (1 << 20) + 1, ..request() },
             LayoutRequest { buffer_size: u32::MAX, period_size_bytes: 1, ..request() },
-            LayoutRequest { minimum_engine_period: 48_001, ..request() },
+            LayoutRequest { minimum_engine_period: 4_801, ..request() },
             LayoutRequest { minimum_engine_period: u32::MAX, ..request() },
         ];
         for r in bad {
