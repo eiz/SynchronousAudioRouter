@@ -25,8 +25,9 @@ pub struct BufferGeometry {
 /// the request and `minimumFrameCount * periodSizeBytes * channels`, rounded
 /// up to whole frames. A stream with packets gets the size it asked for,
 /// rounded up so that the packets are equal, and the minimum does not apply:
-/// Windows makes a packet as long as its own period, and does not take a
-/// longer one. No step wraps: anything that does not fit fails.
+/// Windows makes a packet as long as its own period, and a shared-mode stream
+/// fails to open if it gets a longer one. No step wraps: anything that does
+/// not fit fails.
 ///
 /// Errors: `STATUS_INVALID_PARAMETER` if the buffer would be empty (or the
 /// stream has no channels), `STATUS_INSUFFICIENT_RESOURCES` if it cannot fit

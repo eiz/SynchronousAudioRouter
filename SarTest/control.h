@@ -105,10 +105,10 @@ struct PositionRecord
 
 static_assert(sizeof(LayoutRequest) == 20, "A.5");
 static_assert(sizeof(LayoutReply) == 16, "A.5");
-static_assert(sizeof(EndpointRequest) == 272, "A.5");
+static_assert(sizeof(EndpointRequest) == 272, "SarCreateEndpointRequest");
 static_assert(sizeof(NotificationRecord) == 16, "A.5");
 static_assert(sizeof(RegisterRecord) == 28, "A.7");
-static_assert(sizeof(PositionRecord) == 24, "A.12");
+static_assert(sizeof(PositionRecord) == 24, "SarStreamPosition");
 
 struct ControlResult
 {

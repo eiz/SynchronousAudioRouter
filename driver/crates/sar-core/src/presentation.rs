@@ -2,12 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 //! The position table, and what a stream that reports a delay answers from
-//! it (section 6, "The position table"; section 8, "Reporting a delay";
-//! A.12).
+//! it.
 //!
-//! Nothing read from the table is used for anything but arithmetic on the
-//! numbers Windows is given: a wrong value makes a wrong answer, nothing
-//! more.
+//! Windows learns how late a stream is heard by asking for its presentation
+//! position, the number of the frame that is being heard. It asks only on a
+//! pin that has the "set write packet" property, and there it also moves
+//! audio in packets: it does not read the position register, but asks how
+//! many packets the host has taken, and says which one it has written.
+//! Microsoft documents those requests for PortCls miniports, as methods of
+//! `IMiniportWaveRTOutputStream`.
+//!
+//! The table is the host's (`SarStreamPosition` in `sar.h`). Nothing read
+//! from it is used for anything but arithmetic on the numbers Windows is
+//! given: a wrong value makes a wrong answer, nothing more.
 #![forbid(unsafe_code)]
 
 use core::sync::atomic::{fence, Ordering};
@@ -96,7 +103,9 @@ pub struct Packets {
 
 impl Packets {
     /// `None` for a buffer that has no packets: no notifications, more than
-    /// the host serves, or a size they do not divide.
+    /// the host serves, or a size they do not divide. Without notifications
+    /// (an exclusive-mode stream that polls) Windows follows the position
+    /// register on any endpoint, and does not learn of the delay.
     pub fn of(buffer_frames: u32, notification_count: u32) -> Option<Self> {
         if !matches!(notification_count, 1 | 2) || buffer_frames == 0 || buffer_frames % notification_count != 0 {
             return None;
@@ -131,11 +140,14 @@ impl Packets {
     ///
     /// The host takes audio in whole periods and at one moment, so a packet
     /// is late from the moment its first frame has been taken, and not
-    /// before: a packet that is next in line but untouched is in time. While
-    /// the stream is not running nothing is taken, and nothing is late.
+    /// before: a packet that is next in line but untouched is in time.
+    /// (Microsoft's text counts that one as late. It has a device in mind
+    /// that reads all the time.) While the stream is not running nothing is
+    /// taken, and nothing is late.
     ///
     /// Errors: `STATUS_DATA_LATE_ERROR`; `STATUS_DATA_OVERRUN` for a packet
-    /// the buffer has no room for yet.
+    /// the buffer has no room for yet. After either, Windows asks for the
+    /// packet count and goes on from there.
     pub fn check_write(&self, number: u32, frames: u64, running: bool) -> Result<(), NtStatus> {
         let current = self.completed(frames);
         // Serial number arithmetic: the counts wrap.
@@ -145,7 +157,12 @@ impl Packets {
             Err(NtStatus::DATA_LATE_ERROR)
         } else if ahead > 1 {
             // One ahead of the current packet is what Windows writes when it
-            // is notified, whether the buffer has one packet or two.
+            // is notified, whether the buffer has one packet or two. It goes
+            // further when the host stands still, because it waits only some
+            // 16 ms for a notification. By the time the driver is told, the
+            // audio is in the buffer, over a packet that the host has yet to
+            // take and may now take half written. Only a copy of every packet
+            // would prevent that, and the driver does not touch samples.
             Err(NtStatus::DATA_OVERRUN)
         } else {
             Ok(())
@@ -187,7 +204,9 @@ pub fn lost_packets(writes: u32, number: u32) -> i32 {
 /// The frame of the stream that is being heard, when the host has taken
 /// `frames`, each is heard `delay` frames after it was taken, and `lost`
 /// frames were never put in the buffer. Windows takes the answer for the
-/// frame of what it produced, and does not itself allow for what it lost.
+/// frame of what it produced, and does not itself allow for what it lost: the
+/// clock it gives applications would stay out by that much. A loss counts as
+/// soon as it happens, a little before the audio that follows it is heard.
 pub fn presented(frames: u64, delay: u32, lost: i64) -> u64 {
     i64::try_from(frames)
         .unwrap_or(i64::MAX)

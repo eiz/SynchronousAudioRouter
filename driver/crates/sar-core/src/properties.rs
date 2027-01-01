@@ -174,6 +174,10 @@ pub fn hw_register(out: &mut [u8], address: u64, accuracy: u32) -> Completion {
 }
 
 /// `KSPROPERTY_RTAUDIO_HWLATENCY`: a `KSRTAUDIO_HWLATENCY`, all zero.
+///
+/// It is zero on an endpoint that reports a delay as well. Whatever is said
+/// here, Windows does not subtract it from the position it gives
+/// applications, and with 20 ms shared-mode streams fail to open.
 pub fn hw_latency(out: &mut [u8]) -> Completion {
     fixed_reply(out, 12, |out| out.fill(0))
 }

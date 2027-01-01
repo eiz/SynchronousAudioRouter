@@ -21,9 +21,11 @@
 //! * A request that fails for what it says, not for the state of the
 //!   endpoint, fails before the lock is taken.
 //!
-//! On an endpoint that reports a delay, Windows makes a request for every
-//! packet it writes. Those requests do not take the lock at all: what they
-//! need to know of the stream is kept in atomics as well ([`Reported`]).
+//! On an endpoint that reports a delay, the audio engine's real-time thread
+//! makes a request for every packet it writes, some hundred times a second.
+//! Those requests do not take the lock at all, because a thread that holds it
+//! can be preempted for longer than a period. What they need to know of the
+//! stream is kept in atomics as well ([`Reported`]).
 #![forbid(unsafe_code)]
 
 use alloc::vec::Vec;
@@ -127,7 +129,7 @@ impl EndpointState {
 }
 
 /// What the packet requests of an endpoint that reports a delay have to know
-/// of its stream (section 8, "Reporting a delay").
+/// of its stream.
 ///
 /// Written under the endpoint's lock, where the stream itself is, and read
 /// without it. A pin is not closed while one of its own requests is in
@@ -146,8 +148,9 @@ struct Reported {
     /// The packets of the stream's buffer ([`Packets::to_word`]).
     packets: AtomicU64,
     running: AtomicBool,
-    /// What the host had published when the stream was last stopped. It
-    /// counts for as long as a stream is open; Windows, from the last stop.
+    /// What the host had published when the stream was last stopped. Windows
+    /// counts from there. The host counts for as long as a stream is open,
+    /// because it can miss a stop and a start between two of its periods.
     base: AtomicU64,
     /// How often Windows has said since then that it wrote a packet, what
     /// that is counted from ([`presentation::writes_before_first`]), and the
@@ -866,18 +869,16 @@ impl Endpoint {
                 Ok(()) => IoStatus::SUCCESS,
                 Err(status) => IoStatus::status(status),
             },
-            // Unregistering and the clock register are not implemented
-            // (section 8). The failure has nothing to do with the state of
-            // the endpoint, so it is made without the endpoint's lock
-            // (section 14).
+            // Unregistering and the clock register are not implemented. The
+            // failure has nothing to do with the state of the endpoint, so
+            // it is made without the endpoint's lock.
             _ => IoStatus::status(NtStatus::NOT_IMPLEMENTED),
         }
     }
 
-    // The three requests Windows makes while it writes a stream in packets
-    // (section 8, "Reporting a delay"). The audio engine's real-time thread
-    // makes one for every packet, so nothing they do takes a lock, allocates
-    // or waits (section 14).
+    // The three requests Windows makes while it writes a stream in packets.
+    // They come from the audio engine's real-time thread, so nothing they do
+    // takes a lock, allocates or waits.
 
     /// "Packet count": the packets the host has taken completely.
     fn packet_count(&self, pin: &Pin) -> Result<u32, NtStatus> {
@@ -1016,7 +1017,10 @@ impl Endpoint {
                             // stream and writes it. An exclusive-mode client
                             // writes its own, on a pin that another process
                             // opened for it. The first view of the register
-                            // table is the opening process's.
+                            // table is the opening process's. (When the first
+                            // packets are written does not tell the two apart:
+                            // the audio engine's first can also come just
+                            // before the stream runs.)
                             let exclusive = !stream
                                 .register_views
                                 .first()

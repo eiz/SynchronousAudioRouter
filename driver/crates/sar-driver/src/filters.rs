@@ -102,7 +102,9 @@ const WAVE_NODE_AUDIO_PROPERTIES: [PropertyItem; 1] = [get_set(
 /// Wave filter, pin 0: the WaveRT property set of an endpoint that reports a
 /// delay. Its last item is what other endpoints do not have: Windows moves
 /// audio in packets, and asks for the presentation position, on a pin that
-/// declares "set write packet", and on no other.
+/// declares "set write packet", and on no other. Microsoft does not document
+/// that. It goes by the declaration alone: if the requests then fail, streams
+/// open and stay silent.
 const WAVE_PIN_RTAUDIO_PROPERTIES: [PropertyItem; 11] = [
     get(ids::KSPROPERTY_RTAUDIO_BUFFER, ids::size::KSRTAUDIO_BUFFER_PROPERTY, ids::size::KSRTAUDIO_BUFFER),
     get(

@@ -93,6 +93,9 @@ typedef struct SarSetBufferLayoutRequest
     DWORD minimumFrameCount;
 } SarSetBufferLayoutRequest;
 
+// The section is the audio area, then at registerBase one cell with the
+// SarEndpointRegisters of every endpoint, by index, and then one cell with the
+// SarStreamPosition of every endpoint. actualSize is all of it.
 typedef struct SarSetBufferLayoutResponse
 {
     PVOID64 virtualAddress;
@@ -114,21 +117,38 @@ typedef struct SarEndpointRegisters
 {
     ULONG generation;
     DWORD positionRegister;
-    DWORD latePackets; // Written by the driver: packets Windows wrote too late.
+    // Written by the driver: how many packets Windows has written at the wrong
+    // time since the endpoint was created, too late or before there was room.
+    // It changes on its own, without generation.
+    DWORD latePackets;
     DWORD bufferOffset;
     DWORD bufferSize;
     DWORD notificationCount;
     DWORD activeChannelCount;
 } SarEndpointRegisters;
 
-// How far the host has got with an endpoint's stream. The table of these
-// is the cell after the register table's, and only the host has it mapped.
+// How far the host has got with the stream of an endpoint that has a
+// presentationDelay. The driver answers Windows from it. Programs that play
+// audio have the registers mapped, but not this, so none of them can change
+// what Windows is told about another's stream.
+//
+// Only the host writes it, once a period: after it has advanced
+// positionRegister, and before it sets the stream's event, which makes
+// Windows ask. It makes sequence odd, writes the rest, and makes sequence the
+// next even number. The driver takes only what it finds between two equal,
+// even sequence numbers.
 typedef struct SarStreamPosition
 {
-    ULONG sequence; // Odd while the host is writing the rest.
-    ULONG generation; // The stream's, from its registers.
-    ULONG64 frames; // Taken from the stream since it was opened.
-    ULONG64 time; // The performance counter when they had been.
+    ULONG sequence;
+    // The stream's, as the host read it for this period. If it has another
+    // GENERATION_NUMBER than the stream has now, the driver takes it that the
+    // host has had nothing from the stream yet.
+    ULONG generation;
+    // Frames taken from the stream since it was opened. Stopping the stream
+    // doesn't reset this, because the host can miss a stop and a start between
+    // two periods. The driver subtracts what was taken before the last stop.
+    ULONG64 frames;
+    ULONG64 time; // The performance counter when they had been taken.
 } SarStreamPosition;
 
 typedef struct SarNdisEnumerateResponseItem

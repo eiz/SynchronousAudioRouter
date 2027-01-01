@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Itty Bitty Binaries, Inc.
 // SPDX-License-Identifier: MIT
 
-//! The register record and the driver's update rule (section 6, A.7).
+//! The register record (`SarEndpointRegisters` in `sar.h`) and the driver's
+//! update rule.
 #![forbid(unsafe_code)]
 
 /// Field offsets within a 28-byte register record.
@@ -138,9 +139,10 @@ pub fn read_record<T: RegisterTable + ?Sized>(table: &T, index: u32) -> Record {
     }
 }
 
-/// Applies `event` to record `index` the way A.7 prescribes: read the whole
-/// record, write the other fields, then a barrier and one atomic store of
-/// `generation`. Returns the new record.
+/// Applies `event` to record `index`: reads the whole record, writes the
+/// other fields, and then, after a barrier, `generation` in one atomic store.
+/// A reader that finds the same `generation` before and after the others has
+/// a consistent set. Returns the new record.
 ///
 /// The position is the host's, and it may store the next one at any moment
 /// while a stream runs. So it is written only when it is reset, and never

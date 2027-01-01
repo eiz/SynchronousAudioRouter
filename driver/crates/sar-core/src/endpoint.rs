@@ -27,14 +27,16 @@ pub enum Direction {
     Playback,
 }
 
-/// The "create endpoint" input structure (A.5), 272 bytes, validated.
+/// The "create endpoint" input structure, validated: 272 bytes, the 268 of
+/// A.5 and the presentation delay.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointRequest {
     pub direction: Direction,
     pub index: u32,
     pub channel_count: u32,
     /// Frames between the host's taking audio and its being heard, if the
-    /// endpoint is to report that to Windows. Never zero.
+    /// endpoint is to report that to Windows. Never zero. Playback endpoints
+    /// only: what Windows has for recording in packets is not implemented.
     pub presentation_delay: Option<NonZeroU32>,
     id: [u16; NAME_UNITS],
     name: [u16; NAME_UNITS],

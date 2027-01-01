@@ -3,8 +3,7 @@
 
 //! `NTSTATUS` as a value type.
 //!
-//! The numeric values are the ones in the Windows header `ntstatus.h` and in
-//! appendix A.4 of the driver specification.
+//! The numeric values are the ones in the Windows header `ntstatus.h`.
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 

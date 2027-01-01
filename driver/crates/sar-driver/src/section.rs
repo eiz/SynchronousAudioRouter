@@ -141,7 +141,7 @@ impl SharedSection {
             + u64::from(registers::offset::POSITION)
     }
 
-    /// Applies `event` to record `index` (A.7).
+    /// Applies `event` to record `index`: [`registers::update_record`].
     pub fn update_record(&self, index: u32, event: Event) -> Record {
         let _serialise = self.cells.lock();
         registers::update_record(&self.table(), index, event)
@@ -153,8 +153,8 @@ impl SharedSection {
             .read(registers::record_offset(index) + registers::offset::GENERATION)
     }
 
-    /// What the host last said about endpoint `index`'s stream (A.12);
-    /// `None` if it was stopped while it was saying it. Takes no lock.
+    /// What the host last said about endpoint `index`'s stream; `None` if it
+    /// was stopped while it was saying it. Takes no lock.
     pub fn published_position(&self, index: u32) -> Option<Published> {
         presentation::read_position(&self.table(), index)
     }

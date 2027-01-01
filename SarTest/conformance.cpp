@@ -1359,8 +1359,8 @@ HANDLE openFreePin(HANDLE filter, LONG *status)
     return pin;
 }
 
-// An endpoint that reports a delay (sections 6 and 8, A.12), with this test
-// as both the host and the client, so that every answer is known exactly.
+// An endpoint that reports a delay, with this test as both the host and the
+// client, so that every answer is known exactly.
 void packetCases(Report& report, const std::wstring& path)
 {
     logf("An endpoint that reports a delay");
@@ -1412,7 +1412,7 @@ void packetCases(Report& report, const std::wstring& path)
         positions[0].sequence = positions[0].sequence + 1;
     };
 
-    // What the rules of section 8 make of the packets written so far.
+    // What the driver has to make of the packets written so far.
     const int64_t kPacket = 480;
     int64_t writes = 0, lost = 0;
     uint64_t heard = 0;
