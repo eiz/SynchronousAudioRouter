@@ -4,8 +4,8 @@
 //! SynchronousAudioRouter.sys
 //!
 //! A clean-room implementation of the SynchronousAudioRouter kernel driver,
-//! written from `docs/behavior.md`. Section references in comments
-//! ("section 8", "A.5") are to that document.
+//! written from `docs/history/behavior.md`. Section references in comments
+//! ("section 8", "A.5") are to that document, which is no longer maintained.
 //!
 //! The driver is an AVStream minidriver. It lets a host program create
 //! virtual audio endpoints at run time, gives the host and the endpoints'

@@ -2,6 +2,9 @@
 
 # Provenance
 
+> **Not maintained. Do not add to this file.** It records how the driver was
+> first written, in November 2026, and the changes up to December 2026.
+
 Every external source consulted while writing this driver, and what was taken
 from it. The only description of the existing driver that was used is
 `docs/behavior.md`.

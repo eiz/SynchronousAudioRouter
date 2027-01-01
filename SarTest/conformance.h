@@ -23,8 +23,8 @@
 namespace SarTest {
 
 // Drives the control device directly, without SarAsio, through every row of
-// the request tables in driver/docs/behavior.md (appendix A.5): each failure
-// with its status, the byte counts Windows lets a caller see, the layout
+// the request tables in driver/docs/history/behavior.md (appendix A.5): each
+// failure with its status, the byte counts Windows lets a caller see, the layout
 // arithmetic of A.6, the register record of A.7 and the notification events
 // of A.8, with a real shared-mode stream on a section whose audio area is
 // not a multiple of 64 KiB.

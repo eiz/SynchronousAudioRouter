@@ -2,6 +2,11 @@
 
 # SynchronousAudioRouter kernel driver: behavioral specification
 
+> **Not maintained. Do not change this file.** It is the specification the
+> driver was first written from, in November 2026, with the changes up to
+> December 2026. `SPEC-GAPS.md`, section G, lists where the driver
+> deliberately differs from it.
+
 This document says what `SynchronousAudioRouter.sys` does, in plain English:
 the objects it exposes, the requests it accepts and how it answers them, and
 how it sits on top of Windows kernel streaming.

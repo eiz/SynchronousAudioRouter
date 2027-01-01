@@ -120,7 +120,7 @@ std::wstring waveFilterPath(const std::wstring& instanceId, const std::wstring& 
     }
 
     // The reference string is the ID followed by the format
-    // (driver/docs/behavior.md, section 7); the topology filter's ends in
+    // (driver/docs/history/behavior.md, section 7); the topology filter's ends in
     // "_topology".
     std::wstring wanted = L"\\" + lower(endpointId) + L"_";
     std::wstring topology = L"_topology";

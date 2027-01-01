@@ -11,7 +11,7 @@
 //! host with `cargo test`.
 //!
 //! Section references (for example "A.5") are to
-//! `docs/behavior.md`.
+//! `docs/history/behavior.md`, which is no longer maintained.
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
