@@ -27,6 +27,11 @@ pub const IOCTL_WAIT_NOTIFICATIONS: u32 =
     ctl_code(FILE_DEVICE_UNKNOWN, 3, METHOD_BUFFERED, FILE_READ_AND_WRITE_DATA);
 pub const IOCTL_START_REGISTRY_FILTER: u32 =
     ctl_code(FILE_DEVICE_UNKNOWN, 4, METHOD_NEITHER, FILE_READ_AND_WRITE_DATA);
+pub const IOCTL_REFRESH_ENDPOINT: u32 =
+    ctl_code(FILE_DEVICE_UNKNOWN, 6, METHOD_NEITHER, FILE_READ_AND_WRITE_DATA);
+
+/// Size of the "refresh endpoint" input: the endpoint's index.
+pub const REFRESH_REQUEST_SIZE: usize = 4;
 
 /// The name a control open arrives with: a backslash and the control
 /// interface's reference string (A.1). Compared without regard to case.
@@ -49,6 +54,7 @@ pub enum Request {
     CreateEndpoint,
     WaitNotifications,
     StartRegistryFilter,
+    RefreshEndpoint,
 }
 
 impl Request {
@@ -59,6 +65,7 @@ impl Request {
             IOCTL_CREATE_ENDPOINT => Some(Self::CreateEndpoint),
             IOCTL_WAIT_NOTIFICATIONS => Some(Self::WaitNotifications),
             IOCTL_START_REGISTRY_FILTER => Some(Self::StartRegistryFilter),
+            IOCTL_REFRESH_ENDPOINT => Some(Self::RefreshEndpoint),
             _ => None,
         }
     }
@@ -139,6 +146,7 @@ mod tests {
         assert_eq!(IOCTL_CREATE_ENDPOINT, 0x0022_C00B);
         assert_eq!(IOCTL_WAIT_NOTIFICATIONS, 0x0022_C00C);
         assert_eq!(IOCTL_START_REGISTRY_FILTER, 0x0022_C013);
+        assert_eq!(IOCTL_REFRESH_ENDPOINT, 0x0022_C01B);
     }
 
     #[test]
@@ -147,6 +155,7 @@ mod tests {
         assert_eq!(Request::decode(0x0022_C00B), Some(Request::CreateEndpoint));
         assert_eq!(Request::decode(0x0022_C00C), Some(Request::WaitNotifications));
         assert_eq!(Request::decode(0x0022_C013), Some(Request::StartRegistryFilter));
+        assert_eq!(Request::decode(0x0022_C01B), Some(Request::RefreshEndpoint));
         // The retired function 5 has no meaning, in any method.
         for method in 0..4 {
             assert_eq!(Request::decode(ctl_code(0x22, 5, method, 3)), None);

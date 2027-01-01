@@ -41,7 +41,7 @@ use ks::{
 };
 use ntk::{
     alloc_ext::Shared,
-    interface::DeviceInterface,
+    interface::{DeviceInterface, PropertyKey},
     object::EventObject,
     registry::{RegistryKey, KEY_CREATE_SUB_KEY, KEY_SET_VALUE},
     section::UserView,
@@ -59,6 +59,7 @@ use sar_core::{
     format::{self, EndpointFormat, PinAudioRange},
     layout::CELL_SIZE,
     notify::{Notification, NotificationQueue, Pushed},
+    period,
     presentation::{self, Packets, Published},
     properties::{self, BufferRequest},
     registers::{Event, StreamState, GENERATION_RUNNING},
@@ -69,6 +70,17 @@ use crate::{
     control::NotifyQueue,
     filters::{self, pin, same_guid, TopologyFilter, WaveFilter},
     section::SharedSection,
+};
+
+/// `DEVPKEY_KsAudio_PacketSize_Constraints2` (ksmedia.h).
+const PACKET_SIZE_CONSTRAINTS: PropertyKey = PropertyKey {
+    set: Guid {
+        Data1: 0x9404_F781,
+        Data2: 0x7191,
+        Data3: 0x409B,
+        Data4: [0x8B, 0x0B, 0x80, 0xBF, 0x6E, 0xC2, 0x29, 0xAE],
+    },
+    id: 2,
 };
 
 /// One open instance of the streaming pin.
@@ -505,10 +517,51 @@ impl Endpoint {
         for category in filters::wave_categories(self.direction) {
             self.write_interface_values(pdo, &category, self.wave_reference.as_units())?;
         }
+        // Without it the engine keeps to its 10 ms, as it did before there
+        // was a minimum: no reason not to have the endpoint.
+        let _ = self.write_minimum_engine_period(pdo);
         for category in filters::topology_categories() {
             self.write_interface_values(pdo, &category, self.topology_reference.as_units())?;
         }
         Ok(())
+    }
+
+    /// Tells Windows the shortest period its audio engine may use here.
+    ///
+    /// It is the same interface instance each time the host runs, whatever
+    /// the host's period is, so a minimum from an earlier run is replaced or
+    /// taken away. Windows reads the property when the interface is switched
+    /// on, and only for an endpoint it has not seen with this version of the
+    /// driver. For others, see [`refresh`](Self::refresh).
+    fn write_minimum_engine_period(&self, pdo: &ntk::device::DeviceObject) -> Result<(), NtStatus> {
+        let layout = self.section.layout();
+        let value = period::constraints(layout.minimum_engine_period, layout.sample_rate);
+        DeviceInterface::register(pdo, &guids::KSCATEGORY_AUDIO, Some(self.wave_reference.as_units()))?
+            .set_binary_property(&PACKET_SIZE_CONSTRAINTS, value.as_ref().map(|value| &value[..]))
+    }
+
+    /// Tells Windows that what it knows of the wave filter's streaming pin is
+    /// out of date. Windows then discovers the endpoint's formats and periods
+    /// again, and invalidates the streams that are open on it.
+    ///
+    /// Otherwise it goes by what it found when it first saw the endpoint,
+    /// and keeps that through restarts of the host and of Windows. It only
+    /// takes notice of this for an endpoint that is active, which the driver
+    /// cannot tell: so it is the host that asks for it.
+    ///
+    /// `STATUS_NOT_FOUND` if the endpoint is not published, or is withdrawn.
+    pub fn refresh(&self, device: &Device) -> Result<(), NtStatus> {
+        // The factories are back before the device mutex is released, and a
+        // closing control handle takes them under that mutex, so it does not
+        // find them gone.
+        let guard = device.lock();
+        let mut factories = self.state.lock().factories.take().ok_or(NtStatus::NOT_FOUND)?;
+        let raised =
+            factories
+                .wave
+                .raise_event(&guard, &guids::KSEVENTSETID_PinCapsChange, ids::KSEVENT_PINCAPS_FORMATCHANGE);
+        self.state.lock().factories = Some(factories);
+        raised
     }
 
     fn write_interface_values(

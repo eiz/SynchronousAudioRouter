@@ -391,7 +391,7 @@ void accessCases(Report& report, const std::wstring& path)
     }
 }
 
-void beforeLayoutCases(Report& report, const std::wstring& path)
+void beforeLayoutCases(Report& report, const std::wstring& path, bool legacy)
 {
     logf("A handle with no layout");
 
@@ -413,6 +413,18 @@ void beforeLayoutCases(Report& report, const std::wstring& path)
         report.deviation(name, controlRequest(device, code, nullptr, 0, nullptr, 0),
             kStatusSuccess, kStatusInvalidDeviceRequest);
     }
+
+    uint32_t index = 0;
+
+    report.deviation("refresh endpoint, input one byte short",
+        controlRequest(device, kRefreshEndpoint, &index, sizeof(index) - 1, nullptr, 0),
+        kStatusSuccess, kStatusBufferOverflow);
+    report.deviation("refresh endpoint, input in inaccessible memory",
+        controlRequest(device, kRefreshEndpoint, pages.inaccessible(), sizeof(index), nullptr, 0),
+        kStatusSuccess, kStatusAccessViolation);
+    report.deviation("refresh endpoint before there is one",
+        controlRequest(device, kRefreshEndpoint, &index, sizeof(index), nullptr, 0),
+        kStatusSuccess, kStatusNotFound);
 
     // A kernel streaming request on a control handle.
     report.observe("IOCTL_KS_PROPERTY on a control handle",
@@ -484,6 +496,10 @@ void beforeLayoutCases(Report& report, const std::wstring& path)
     addBad("periodSizeBytes 0", [](LayoutRequest& r) { r.periodSizeBytes = 0; });
     addBad("periodSizeBytes above bufferSize",
         [](LayoutRequest& r) { r.periodSizeBytes = r.bufferSize + 1; });
+    if (!legacy) {
+        addBad("minimumEnginePeriod over a second",
+            [](LayoutRequest& r) { r.minimumEnginePeriod = r.sampleRate + 1; });
+    }
 
     for (auto& entry : bad) {
         report.spec(std::string("set buffer layout, ") + entry.name,
@@ -828,6 +844,12 @@ void endpointAndStreamCases(Report& report, const std::wstring& path, const Args
 
     report.deviation("create an endpoint with an index already in use",
         create(&reused, sizeof(reused)), kStatusSuccess, kStatusInvalidParameter);
+
+    for (uint32_t index : { 0u, 3u, 0xFFFFFFFFu }) {
+        report.deviation("refresh endpoint " + std::to_string(index),
+            controlRequest(device, kRefreshEndpoint, &index, sizeof(index), nullptr, 0),
+            kStatusSuccess, index == 0 ? kStatusSuccess : kStatusNotFound);
+    }
 
     FoundEndpoints found;
 
@@ -1770,7 +1792,7 @@ int cmdConformance(const Args& args)
         }
     } else if (report.check("the control device is present", !path.empty())) {
         accessCases(report, path);
-        beforeLayoutCases(report, path);
+        beforeLayoutCases(report, path, legacy);
         replyFailureCases(report, path);
         geometryCases(report, path, legacy);
         endpointAndStreamCases(report, path, args, legacy);

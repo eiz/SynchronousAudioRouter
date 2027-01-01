@@ -424,6 +424,32 @@ impl FilterFactory {
         NtStatus(status).into_result()
     }
 
+    /// Raises event `id` of `set` for everybody who has subscribed to it on
+    /// a filter of this factory. The caller holds the device mutex, under
+    /// which no filter is opened or closed.
+    ///
+    /// # Panics
+    ///
+    /// If `guard` is not for the device the factory was created on: its
+    /// mutex would not be held.
+    pub fn raise_event(&mut self, guard: &DeviceGuard<'_>, set: &Guid, id: u32) -> Result<(), NtStatus> {
+        assert!(
+            guard.device().as_raw() as usize == self.device,
+            "raising a filter factory's event under another device's mutex"
+        );
+        // SAFETY: the factory exists for the duration of the call (type
+        // documentation). Its children are the filters open on it, and the
+        // device mutex keeps them there. The event has no data, and every
+        // subscription to it is meant, so there is no callback to choose.
+        self.call(|raw| unsafe {
+            let mut filter = sys::KsGetFirstChild(raw.cast());
+            while !filter.is_null() {
+                sys::KsGenerateEvents(filter, set, id, 0, core::ptr::null_mut(), None, core::ptr::null_mut());
+                filter = sys::KsGetNextSibling(filter);
+            }
+        })
+    }
+
     /// Deletes the factory: no new filter can be opened from it. Filters
     /// that are open keep working until they are closed. The caller holds
     /// the device mutex, which deleting a factory needs.

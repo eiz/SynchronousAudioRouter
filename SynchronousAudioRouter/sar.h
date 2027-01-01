@@ -51,6 +51,12 @@ DEFINE_GUID(GUID_DEVINTERFACE_SYNCHRONOUSAUDIOROUTER,
     FILE_DEVICE_UNKNOWN, 4, METHOD_NEITHER, FILE_READ_DATA | FILE_WRITE_DATA)
 // 5 was SAR_SEND_FORMAT_CHANGE_EVENT, removed with pre-Windows 10 support.
 
+// Has Windows discover an endpoint's formats and periods again. The input is
+// the endpoint's index, a DWORD. Windows invalidates the streams open on the
+// endpoint, and takes no notice if the endpoint isn't active yet.
+#define SAR_REFRESH_ENDPOINT CTL_CODE( \
+    FILE_DEVICE_UNKNOWN, 6, METHOD_NEITHER, FILE_READ_DATA | FILE_WRITE_DATA)
+
 // SarNdis ioctls
 #define SARNDIS_IOCTL_CODE(i) CTL_CODE( \
     FILE_DEVICE_PHYSICAL_NETCARD, i, METHOD_NEITHER, \
@@ -91,6 +97,11 @@ typedef struct SarSetBufferLayoutRequest
     DWORD sampleRate;
     DWORD sampleSize;
     DWORD minimumFrameCount;
+    // Frames in the shortest period Windows' audio engine may use on the
+    // endpoints, a second at most; 0 to leave it at Windows' 10 ms. Longer
+    // than that, it is the period the engine uses. Windows keeps the one it
+    // found when it first saw an endpoint: see SAR_REFRESH_ENDPOINT.
+    DWORD minimumEnginePeriod;
 } SarSetBufferLayoutRequest;
 
 // The section is the audio area, then at registerBase one cell with the

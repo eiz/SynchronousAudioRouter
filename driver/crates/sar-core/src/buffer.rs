@@ -95,6 +95,7 @@ mod tests {
             sample_rate: 48_000,
             sample_size: sample,
             minimum_frame_count: min_frames,
+            minimum_engine_period: 0,
         }
         .validate()
         .unwrap()
