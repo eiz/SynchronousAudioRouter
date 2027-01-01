@@ -122,6 +122,9 @@ int usage()
         "                --wait S --wait-gone S --restart-delay MS --rate HZ\n"
         "                --min-valid RATIO --min-duration RATIO\n"
         "                --max-discontinuities N\n"
+        "                --engine-period min|default|FRAMES (open streams with\n"
+        "                IAudioClient3 and ask for that period)\n"
+        "                --expect-period FRAMES (fail streams with another one)\n"
         "                --settle S --max-reopens N --max-transition FRAMES\n"
         "\n"
         "Exit codes: 0 pass, 1 setup or usage error, 2 test failure.\n");
@@ -179,6 +182,18 @@ WasapiOptions wasapiOptions(const Args& args, const EndpointLayout& layout)
         options.expectedChannels = layout.channels;
     }
 
+    std::wstring period = args.get(L"engine-period");
+
+    if (period == L"min") {
+        options.period = EnginePeriod::Minimum;
+    } else if (period == L"default") {
+        options.period = EnginePeriod::Default;
+    } else if (!period.empty()) {
+        options.period = EnginePeriod::Frames;
+        options.periodFrames = (unsigned int)args.getInt(L"engine-period", 0);
+    }
+
+    options.expectedPeriod = (unsigned int)args.getInt(L"expect-period", 0);
     return options;
 }
 

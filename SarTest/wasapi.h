@@ -37,6 +37,14 @@ struct StreamStats
     std::string format;
     int channels = 0;
     unsigned long sampleRate = 0;
+    // The engine periods Windows offers on the endpoint, in frames, and the
+    // one the stream got. All 0 where there is no IAudioClient3.
+    unsigned int periodDefault = 0;
+    unsigned int periodFundamental = 0;
+    unsigned int periodMin = 0;
+    unsigned int periodMax = 0;
+    unsigned int periodCurrent = 0;
+    unsigned int bufferFrames = 0;
     long long framesProcessed = 0;
     long long silentFrames = 0;
     long long startupSilentFrames = 0;
@@ -90,6 +98,9 @@ bool findEndpoints(const EndpointLayout& layout, int timeoutSeconds, FoundEndpoi
 // Polls until none of the layout's endpoints are active any more.
 bool waitForEndpointsGone(const EndpointLayout& layout, int timeoutSeconds);
 
+// The engine period a stream asks for.
+enum class EnginePeriod { Unspecified, Default, Minimum, Frames };
+
 struct WasapiOptions
 {
     EndpointLayout layout;
@@ -116,6 +127,12 @@ struct WasapiOptions
     // e.g. when Windows kept an endpoint's old format after a change.
     unsigned long expectedRate = 0;
     int expectedChannels = 0;
+    // Unspecified opens streams with IAudioClient::Initialize, which leaves
+    // the period to Windows; the others with IAudioClient3.
+    EnginePeriod period = EnginePeriod::Unspecified;
+    unsigned int periodFrames = 0;      // for EnginePeriod::Frames
+    // Fail streams that got another engine period (0: don't check).
+    unsigned int expectedPeriod = 0;
 };
 
 struct WasapiResult
