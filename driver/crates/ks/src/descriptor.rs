@@ -36,7 +36,8 @@ pub struct PropertySet<'a> {
 }
 
 /// One event of an event set. AVStream's default handling is used: callers
-/// may subscribe, and the driver may (or may never) raise it.
+/// may subscribe, and the driver may raise it
+/// ([`FilterFactory::raise_event`](crate::filter::FilterFactory::raise_event)).
 #[derive(Clone, Copy, Debug)]
 pub struct EventItem {
     pub id: u32,

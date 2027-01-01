@@ -203,11 +203,13 @@ void setUnityVolume(IMMDevice *device, IAudioClient *client)
 class Stream
 {
 public:
-    Stream(const EndpointLayout& layout, int pair, IMMDevice *device, bool isCapture,
-           int maxReopens, long long maxTransitionFrames)
-        : _device(device), _isCapture(isCapture), _maxReopens(maxReopens),
-          _maxTransitionFrames(maxTransitionFrames)
+    Stream(const WasapiOptions& options, int pair, IMMDevice *device, bool isCapture)
+        : _device(device), _isCapture(isCapture), _maxReopens(options.maxReopens),
+          _maxTransitionFrames(options.maxTransitionFrames), _period(options.period),
+          _periodFrames(options.periodFrames)
     {
+        const EndpointLayout& layout = options.layout;
+
         _device->AddRef();
 
         LPWSTR id = nullptr;
@@ -423,15 +425,46 @@ private:
                 _stats.name.c_str(), (unsigned)mix->nChannels, _channelIds.size());
         }
 
-        hr = timed("Initialize", [&] {
-            return (*client)->Initialize(
-                AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                0, 0, mix, nullptr);
-        });
+        ComPtr<IAudioClient3> client3;
+
+        hr = (*client)->QueryInterface(__uuidof(IAudioClient3), client3.putVoid());
+
+        if (SUCCEEDED(hr)) {
+            hr = timed("GetSharedModeEnginePeriod", [&] {
+                return client3->GetSharedModeEnginePeriod(mix, &_stats.periodDefault,
+                    &_stats.periodFundamental, &_stats.periodMin, &_stats.periodMax);
+            });
+        }
+
+        if (_period == EnginePeriod::Unspecified) {
+            hr = timed("Initialize", [&] {
+                return (*client)->Initialize(
+                    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    0, 0, mix, nullptr);
+            });
+        } else if (SUCCEEDED(hr)) {
+            UINT32 frames =
+                _period == EnginePeriod::Minimum ? _stats.periodMin :
+                _period == EnginePeriod::Default ? _stats.periodDefault : _periodFrames;
+
+            hr = timed("InitializeSharedAudioStream", [&] {
+                return client3->InitializeSharedAudioStream(
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, frames, mix, nullptr);
+            });
+        }
+
         CoTaskMemFree(mix);
 
         if (FAILED(hr)) {
             return fail("Initialize", hr);
+        }
+
+        if (client3.get()) {
+            WAVEFORMATEX *current = nullptr;
+
+            if (SUCCEEDED(client3->GetCurrentSharedModeEnginePeriod(&current, &_stats.periodCurrent))) {
+                CoTaskMemFree(current);
+            }
         }
 
         hr = timed("GetBufferSize", [&] { return (*client)->GetBufferSize(bufferFrames); });
@@ -439,6 +472,11 @@ private:
         if (FAILED(hr)) {
             return fail("GetBufferSize", hr);
         }
+
+        _stats.bufferFrames = *bufferFrames;
+        logf("%s: engine period %u of %u to %u frames (default %u, in steps of %u)",
+            _stats.name.c_str(), _stats.periodCurrent, _stats.periodMin, _stats.periodMax,
+            _stats.periodDefault, _stats.periodFundamental);
 
         *event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         hr = timed("SetEventHandle", [&] { return (*client)->SetEventHandle(*event); });
@@ -942,6 +980,8 @@ private:
     std::wstring _deviceId;
     int _maxReopens = 0;
     long long _maxTransitionFrames = 4800;
+    EnginePeriod _period = EnginePeriod::Unspecified;
+    UINT32 _periodFrames = 0;
     bool _invalidated = false;
     bool _attemptStarted = false;
     bool _prevSilent = false;
@@ -1084,6 +1124,12 @@ std::string StreamStats::toJson() const
         .setString("errorStage", errorStage)
         .setString("format", format)
         .setInt("channels", channels)
+        .setInt("periodDefault", periodDefault)
+        .setInt("periodFundamental", periodFundamental)
+        .setInt("periodMin", periodMin)
+        .setInt("periodMax", periodMax)
+        .setInt("periodCurrent", periodCurrent)
+        .setInt("bufferFrames", bufferFrames)
         .setInt("framesProcessed", framesProcessed)
         .setInt("silentFrames", silentFrames)
         .setInt("startupSilentFrames", startupSilentFrames)
@@ -1147,6 +1193,15 @@ static void evaluate(StreamStats *s, const WasapiOptions& options)
 
     if (s->lastError != S_OK) {
         s->failure = "error in " + s->errorStage;
+        return;
+    }
+
+    if (options.expectedPeriod && s->periodCurrent != options.expectedPeriod) {
+        char buf[128];
+
+        sprintf_s(buf, "engine period is %u frames; expected %u",
+            s->periodCurrent, options.expectedPeriod);
+        s->failure = buf;
         return;
     }
 
@@ -1224,12 +1279,8 @@ WasapiResult runWasapi(const WasapiOptions& options, const FoundEndpoints& endpo
     const EndpointLayout& layout = options.layout;
 
     for (int pair = 0; pair < layout.pairs; ++pair) {
-        streams.emplace_back(new Stream(
-            layout, pair, endpoints.render[(size_t)pair], false, options.maxReopens,
-            options.maxTransitionFrames));
-        streams.emplace_back(new Stream(
-            layout, pair, endpoints.capture[(size_t)pair], true, options.maxReopens,
-            options.maxTransitionFrames));
+        streams.emplace_back(new Stream(options, pair, endpoints.render[(size_t)pair], false));
+        streams.emplace_back(new Stream(options, pair, endpoints.capture[(size_t)pair], true));
     }
 
     if (options.settleSeconds > 0) {

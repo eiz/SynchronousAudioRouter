@@ -157,7 +157,8 @@ const TOPOLOGY_FILTER_PIN_PROPERTIES: [PropertyItem; 2] = [
 ];
 
 /// The "pin capabilities changed" event, declared on the wave filter and on
-/// its streaming pin. The driver never raises it.
+/// its streaming pin. It is raised on the filter, where Windows subscribes to
+/// it, when the host asks for that.
 const PINCAPS_EVENTS: [EventItem; 1] = [EventItem {
     id: ids::KSEVENT_PINCAPS_FORMATCHANGE,
     min_data: ids::size::KSEVENTDATA,

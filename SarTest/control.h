@@ -34,6 +34,7 @@ const uint32_t kStatusInvalidDeviceRequest = 0xC0000010;
 const uint32_t kStatusAccessDenied = 0xC0000022;
 const uint32_t kStatusBufferTooSmall = 0xC0000023;
 const uint32_t kStatusCancelled = 0xC0000120;
+const uint32_t kStatusNotFound = 0xC0000225;
 const uint32_t kStatusFileClosed = 0xC0000128;
 const uint32_t kStatusResourceInUse = 0xC0000708;
 const uint32_t kStatusInvalidStateTransition = 0xC000A003;
@@ -47,6 +48,7 @@ const uint32_t kSetBufferLayout = 0x0022C007;
 const uint32_t kCreateEndpoint = 0x0022C00B;
 const uint32_t kWaitNotifications = 0x0022C00C;
 const uint32_t kStartRegistryFilter = 0x0022C013;
+const uint32_t kRefreshEndpoint = 0x0022C01B;
 
 // Their structures (A.5, A.7), laid out as on the wire.
 #pragma pack(push, 4)
@@ -57,6 +59,7 @@ struct LayoutRequest
     uint32_t sampleRate;
     uint32_t sampleSize;
     uint32_t minimumFrameCount;
+    uint32_t minimumEnginePeriod;   // frames, 0 for none
 };
 
 struct LayoutReply
@@ -103,7 +106,7 @@ struct PositionRecord
 };
 #pragma pack(pop)
 
-static_assert(sizeof(LayoutRequest) == 20, "A.5");
+static_assert(sizeof(LayoutRequest) == 24, "SarSetBufferLayoutRequest");
 static_assert(sizeof(LayoutReply) == 16, "A.5");
 static_assert(sizeof(EndpointRequest) == 272, "SarCreateEndpointRequest");
 static_assert(sizeof(NotificationRecord) == 16, "A.5");

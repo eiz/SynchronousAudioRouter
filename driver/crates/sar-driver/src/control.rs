@@ -23,7 +23,7 @@ use ntstatus::{IoStatus, NtStatus};
 use sar_core::{
     control::{
         check_input_length, check_output_length, encode_notification, notification_capacity, Request,
-        NOTIFICATION_RECORD_SIZE,
+        NOTIFICATION_RECORD_SIZE, REFRESH_REQUEST_SIZE,
     },
     endpoint::{EndpointRequest, WideString},
     layout::{LayoutReply, LayoutRequest},
@@ -164,6 +164,7 @@ pub fn dispatch(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult {
             let status = start_registry_filter();
             irp.complete(status)
         }
+        Some(Request::RefreshEndpoint) => refresh_endpoint(control, irp),
         // Unknown requests fail. (The specification lists "unknown
         // control requests succeed" as a gap that should be closed.)
         None => irp.complete(NtStatus::INVALID_DEVICE_REQUEST),
@@ -355,6 +356,27 @@ fn create_endpoint(control: &Shared<ControlHandle>, irp: Irp) -> DispatchResult 
     drop(queue);
     work.queue::<PublishWork>(device_state);
     result
+}
+
+/// "Refresh endpoint": has Windows look at one endpoint again.
+fn refresh_endpoint(control: &ControlHandle, irp: Irp) -> DispatchResult {
+    if let Err(failure) = check_input_length(irp.input_length(), REFRESH_REQUEST_SIZE) {
+        return irp.complete(failure);
+    }
+    let index = match irp.read_user_input::<REFRESH_REQUEST_SIZE>(USER_BUFFER_ALIGNMENT) {
+        Ok(raw) => u32::from_le_bytes(raw),
+        Err(status) => return irp.complete(status),
+    };
+    let endpoint = control.state.lock().endpoints.iter().find(|e| e.index() == index).cloned();
+    let status = match (endpoint, Device::of_request(&irp)) {
+        (Some(endpoint), Some(device)) => endpoint.refresh(device),
+        (None, _) => Err(NtStatus::NOT_FOUND),
+        (_, None) => Err(NtStatus::INVALID_DEVICE_REQUEST),
+    };
+    irp.complete(match status {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(status) => status,
+    })
 }
 
 /// "Wait for notification events": hands the host the events clients have

@@ -27,7 +27,8 @@ pub const MAX_SAMPLE_RATE: u32 = 192_000;
 pub const MIN_SAMPLE_SIZE: u32 = 1;
 pub const MAX_SAMPLE_SIZE: u32 = 4;
 
-/// The "set buffer layout" input structure (A.5), 20 bytes.
+/// The "set buffer layout" input structure, 24 bytes: the 20 of A.5 and the
+/// shortest engine period.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayoutRequest {
     pub buffer_size: u32,
@@ -35,11 +36,14 @@ pub struct LayoutRequest {
     pub sample_rate: u32,
     pub sample_size: u32,
     pub minimum_frame_count: u32,
+    /// Frames in the shortest period Windows' audio engine may use; 0 to
+    /// leave that to Windows.
+    pub minimum_engine_period: u32,
 }
 
 impl LayoutRequest {
     /// Size of the input structure.
-    pub const SIZE: usize = 20;
+    pub const SIZE: usize = 24;
 
     pub fn parse(bytes: &[u8; Self::SIZE]) -> Self {
         Self {
@@ -48,6 +52,7 @@ impl LayoutRequest {
             sample_rate: get_u32(bytes, 8),
             sample_size: get_u32(bytes, 12),
             minimum_frame_count: get_u32(bytes, 16),
+            minimum_engine_period: get_u32(bytes, 20),
         }
     }
 
@@ -56,7 +61,9 @@ impl LayoutRequest {
         let ok = (1..=MAX_BUFFER_SIZE).contains(&self.buffer_size)
             && (MIN_SAMPLE_SIZE..=MAX_SAMPLE_SIZE).contains(&self.sample_size)
             && (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&self.sample_rate)
-            && (1..=self.buffer_size).contains(&self.period_size_bytes);
+            && (1..=self.buffer_size).contains(&self.period_size_bytes)
+            // At most a second.
+            && self.minimum_engine_period <= self.sample_rate;
         if !ok {
             return Err(NtStatus::INVALID_PARAMETER);
         }
@@ -67,6 +74,7 @@ impl LayoutRequest {
             sample_rate: self.sample_rate,
             sample_size: self.sample_size,
             minimum_frame_count: self.minimum_frame_count,
+            minimum_engine_period: self.minimum_engine_period,
             audio_area_size,
         })
     }
@@ -80,6 +88,7 @@ pub struct Layout {
     pub sample_rate: u32,
     pub sample_size: u32,
     pub minimum_frame_count: u32,
+    pub minimum_engine_period: u32,
     audio_area_size: u32,
 }
 
@@ -175,13 +184,14 @@ mod tests {
             sample_rate: 48_000,
             sample_size: 2,
             minimum_frame_count: 2,
+            minimum_engine_period: 0,
         }
     }
 
     #[test]
     fn parse_reads_fields_in_order() {
-        let mut raw = [0u8; 20];
-        for (i, v) in [1u32, 2, 3, 4, 5].iter().enumerate() {
+        let mut raw = [0u8; 24];
+        for (i, v) in [1u32, 2, 3, 4, 5, 6].iter().enumerate() {
             put_u32(&mut raw, i * 4, *v);
         }
         assert_eq!(
@@ -191,7 +201,8 @@ mod tests {
                 period_size_bytes: 2,
                 sample_rate: 3,
                 sample_size: 4,
-                minimum_frame_count: 5
+                minimum_frame_count: 5,
+                minimum_engine_period: 6
             }
         );
     }
@@ -216,6 +227,7 @@ mod tests {
                 sample_rate: rate,
                 sample_size: bytes,
                 minimum_frame_count: u32::MAX,
+                minimum_engine_period: rate,
             };
             assert!(r.validate().is_ok(), "{r:?}");
         }
@@ -233,6 +245,8 @@ mod tests {
             LayoutRequest { period_size_bytes: 0, ..request() },
             LayoutRequest { period_size_bytes: (1 << 20) + 1, ..request() },
             LayoutRequest { buffer_size: u32::MAX, period_size_bytes: 1, ..request() },
+            LayoutRequest { minimum_engine_period: 48_001, ..request() },
+            LayoutRequest { minimum_engine_period: u32::MAX, ..request() },
         ];
         for r in bad {
             assert_eq!(r.validate(), Err(NtStatus::INVALID_PARAMETER), "{r:?}");

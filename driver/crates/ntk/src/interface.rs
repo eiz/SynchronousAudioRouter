@@ -6,13 +6,20 @@
 use ntstatus::NtStatus;
 use wdk_sys::{
     ntddk::{
-        IoOpenDeviceInterfaceRegistryKey, IoRegisterDeviceInterface, IoSetDeviceInterfaceState,
-        RtlFreeUnicodeString,
+        IoOpenDeviceInterfaceRegistryKey, IoRegisterDeviceInterface, IoSetDeviceInterfacePropertyData,
+        IoSetDeviceInterfaceState, RtlFreeUnicodeString,
     },
-    HANDLE, UNICODE_STRING,
+    DEVPROPKEY, DEVPROP_TYPE_BINARY, DEVPROP_TYPE_EMPTY, HANDLE, UNICODE_STRING,
 };
 
 use crate::{device::DeviceObject, registry::RegistryKey, string::UnicodeStr, Guid};
+
+/// The name of a device property (a `DEVPROPKEY`).
+#[derive(Clone, Copy, Debug)]
+pub struct PropertyKey {
+    pub set: Guid,
+    pub id: u32,
+}
 
 /// One instance of a device interface class on a device: the symbolic link
 /// that `IoRegisterDeviceInterface` returns. Registering an instance that
@@ -71,6 +78,26 @@ impl DeviceInterface {
         // SAFETY: `link` is the string IoRegisterDeviceInterface returned;
         // the routine only reads it.
         let status = unsafe { IoSetDeviceInterfaceState(self.link_ptr(), u8::from(enabled)) };
+        crate::check(status)
+    }
+
+    /// Gives the interface instance a property of type "binary", or with
+    /// `None` takes the property away. It lasts as long as the instance, not
+    /// through a restart of Windows. Must run at `PASSIVE_LEVEL`.
+    pub fn set_binary_property(&self, key: &PropertyKey, value: Option<&[u8]>) -> Result<(), NtStatus> {
+        let key = DEVPROPKEY { fmtid: key.set, pid: key.id };
+        let (kind, data, size) = match value {
+            Some(value) => (
+                DEVPROP_TYPE_BINARY,
+                value.as_ptr().cast_mut(),
+                u32::try_from(value.len()).map_err(|_| NtStatus::INVALID_PARAMETER)?,
+            ),
+            None => (DEVPROP_TYPE_EMPTY, core::ptr::null_mut(), 0),
+        };
+        // SAFETY: as for `set_enabled`; the key and the `size` bytes at
+        // `data` are live for the call, which only reads them. 0 is the
+        // neutral locale, and no flag is set.
+        let status = unsafe { IoSetDeviceInterfacePropertyData(self.link_ptr(), &key, 0, 0, kind, size, data.cast()) };
         crate::check(status)
     }
 

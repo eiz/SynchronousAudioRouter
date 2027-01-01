@@ -156,6 +156,15 @@ channels), with a hardware interface whose samples are 32-bit float and one
 whose samples are 24-bit, and with 64 endpoints. SarAsio does not accept a period longer than the
 audio engine's 10 ms, so nothing longer is tried.
 
+`periods` runs one endpoint through several ASIO buffer sizes and checks the
+period Windows' audio engine uses on it. Two buffers have to fit in a period,
+so with 256 or 384 frames at 48 kHz it is longer than the usual 10 ms, and
+with small buffers a stream that asks (`--engine-period min`) gets a shorter
+one. Windows remembers an endpoint's periods, so after a change of buffer size
+SarAsio has the driver make it look again, which invalidates the endpoint's
+streams. `engine-period-384-again` keeps the size, and fails if SarAsio did
+that all the same.
+
 `bursts` runs the clock the way a hardware interface behaves that polls its
 device every 10 ms: it makes the callbacks those 10 ms amount to back to back
 and carries the remainder over. With a callback size that divides 10 ms (240
@@ -197,8 +206,8 @@ recorded as tolerated, and only a hang (or a bugcheck) fails the run.
 started.
 
 `Invoke-SarTest.ps1 -Scenarios` selects any of `issues`, `conformance`,
-`matrix`, `race`, `kill`, `formats`, `contention`, `fuzz`, `unload`, `device`,
-`browser` and `bursts`.
+`matrix`, `race`, `kill`, `formats`, `periods`, `contention`, `fuzz`, `unload`,
+`device`, `browser` and `bursts`.
 
 ## Commands
 

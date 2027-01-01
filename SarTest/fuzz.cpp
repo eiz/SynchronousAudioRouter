@@ -421,6 +421,7 @@ void controlWorker(Shared& shared, Worker& self)
             layout.sampleSize = sane ? 1 + rng.below(4) : rng.interesting();
             layout.periodSizeBytes = sane ? 480 * layout.sampleSize : rng.interesting();
             layout.minimumFrameCount = rng.interesting();
+            layout.minimumEnginePeriod = rng.chance(50) ? 0 : sane ? 1 + rng.below(9600) : rng.interesting();
             memcpy(input, &layout, sizeof(layout));
             inputLength = sizeof(layout);
             outputLength = sizeof(LayoutReply);
@@ -442,6 +443,12 @@ void controlWorker(Shared& shared, Worker& self)
             outputLength = rng.chance(70) ? 16 * (1 + rng.below(32)) : rng.interesting() % 1024;
         } else if (request < 88) {
             code = kStartRegistryFilter;
+        } else if (request < 92) {
+            uint32_t index = sane ? rng.below(6) : rng.interesting();
+
+            code = kRefreshEndpoint;
+            memcpy(input, &index, sizeof(index));
+            inputLength = sizeof(index);
         } else {
             // Any function, method and access; mostly this device type.
             uint32_t type = rng.chance(80) ? 0x22 : rng.chance(50) ? 0x2F : rng.below(0x10000);
@@ -555,6 +562,7 @@ void hostWorker(Shared& shared, Worker& self)
         layout.sampleSize = 4;
         layout.periodSizeBytes = 480 * 4;
         layout.minimumFrameCount = 2;
+        layout.minimumEnginePeriod = rng.chance(30) ? 0 : 96 * (1 + rng.below(16));
         self.at("host: set layout");
 
         ControlResult result = controlRequest(
@@ -597,6 +605,15 @@ void hostWorker(Shared& shared, Worker& self)
 
             for (HANDLE event : events) {
                 SetEvent(event);
+            }
+
+            // Windows then invalidates the streams on the endpoint.
+            if (rng.chance(2)) {
+                uint32_t index = rng.below(5);
+
+                self.at("host: refresh endpoint");
+                shared.count(controlRequest(
+                    device, kRefreshEndpoint, &index, sizeof(index), nullptr, 0).status);
             }
 
             // What the host publishes about its streams, sane or not: the

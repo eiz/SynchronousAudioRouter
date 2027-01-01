@@ -259,6 +259,7 @@ mod tests {
             sample_rate: 48_000,
             sample_size: 4,
             minimum_frame_count: 2,
+            minimum_engine_period: 0,
         }
         .validate()
         .unwrap()
@@ -352,6 +353,7 @@ mod tests {
             sample_rate: 192_000,
             sample_size: 4,
             minimum_frame_count: 2,
+            minimum_engine_period: 0,
         }
         .validate()
         .unwrap();

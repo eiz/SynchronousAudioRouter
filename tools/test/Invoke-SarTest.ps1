@@ -34,10 +34,10 @@ param(
     [int]$TimeoutSeconds = 600,
     [switch]$SkipInstall,
     [switch]$SkipKillTest,
-    # Any of issues, conformance, matrix, race, kill, formats, delay,
+    # Any of issues, conformance, matrix, race, kill, formats, periods, delay,
     # contention, fuzz, unload, device, browser, and bursts, stalls, soak and
     # video, which are not in the default list. Installation always runs.
-    [string[]]$Scenarios = @('issues', 'conformance', 'matrix', 'race', 'kill', 'formats', 'delay', 'contention', 'fuzz', 'unload', 'device', 'browser'),
+    [string[]]$Scenarios = @('issues', 'conformance', 'matrix', 'race', 'kill', 'formats', 'periods', 'delay', 'contention', 'fuzz', 'unload', 'device', 'browser'),
     # Run every scenario with this extra delay, in milliseconds, set on the
     # playback endpoints. They then report their delay to Windows, which moves
     # audio in packets instead of following the position register, so this is
@@ -154,7 +154,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 # A misspelled group would otherwise be skipped without a word, and the run
 # would pass having tested nothing. Accept "a,b" as one argument too, which
 # is how the list arrives through powershell -File.
-$knownScenarios = 'issues', 'conformance', 'matrix', 'race', 'kill', 'formats', 'bursts', 'stalls', 'soak', 'delay', 'contention', 'fuzz', 'unload', 'device', 'browser', 'video'
+$knownScenarios = 'issues', 'conformance', 'matrix', 'race', 'kill', 'formats', 'periods', 'bursts', 'stalls', 'soak', 'delay', 'contention', 'fuzz', 'unload', 'device', 'browser', 'video'
 $Scenarios = @($Scenarios | ForEach-Object { $_ -split ',' } |
     ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $unknownScenarios = @($Scenarios | Where-Object { $knownScenarios -notcontains $_ })
@@ -934,6 +934,53 @@ if ($Scenarios -contains 'formats') {
     $summary.scenarios += Invoke-Scenario 'endpoints-32x2' (
         @('run', '--endpoints', 32, '--iterations', 1, '--duration', $Duration) + $common)
     $null = Wait-EndpointBuilderIdle -TimeoutSeconds 180
+}
+
+if ($Scenarios -contains 'periods') {
+    # The host's ASIO buffer size decides which periods Windows' audio engine
+    # may use: at least two buffers, or one if they are as long as the
+    # engine's own 10 ms. Windows keeps what it finds when it first sees an
+    # endpoint, so these run the same one through several sizes. Two buffers
+    # of 256 or 384 frames don't fit in 10 ms, and every stream gets a longer
+    # period; with the small ones only a stream that asks gets a shorter one.
+    #
+    # To change what Windows has kept, SarAsio has it look at the endpoint
+    # again, which invalidates the streams that are open. The second run with
+    # 384 has nothing to change, so SarAsio must leave the endpoint alone.
+    $periods = @('run', '--endpoints', 1, '--iterations', 1, '--duration', 5, '--prefix', 'SarTestPeriods',
+        '--rate', 48000, '--channels', 2, '--sarasio', "`"$sarAsio`"")
+    # Now and then a callback into SarAsio takes 20 ms or more, for a reason
+    # not yet known, and that costs up to 4 jumps in the signal. With 384
+    # frames and a period of 10 ms there were 39 and more on Windows 11, in
+    # every run.
+    $clean = @('--max-discontinuities', 10)
+    try {
+        foreach ($case in @(
+            @{ name = '96'; frames = 96; expect = 480 }
+            @{ name = '384'; frames = 384; expect = 768; more = $clean }
+            @{ name = '384-again'; frames = 384; expect = 768; unchanged = $true }
+            @{ name = '480'; frames = 480; expect = 480 }
+            @{ name = '256'; frames = 256; expect = 512 }
+            @{ name = '96-shortest'; frames = 96; expect = 192; more = @('--engine-period', 'min') }
+            @{ name = '32-shortest'; frames = 32; expect = 96; more = @('--engine-period', 'min') })) {
+            $env:SAR_TEST_CLOCK_FRAMES = "$($case.frames)"
+            $started = Get-Date
+            $record = Invoke-Scenario "engine-period-$($case.name)" (
+                $periods + @('--expect-period', $case.expect) + @($case.more | Where-Object { $null -ne $_ }))
+            $record.refreshes = @(Get-ChildItem "$env:APPDATA\SynchronousAudioRouter\logs" -File -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTime -ge $started -and $_.Name -match '\.INFO\.' } |
+                Select-String -Pattern 'refreshing it' -SimpleMatch).Count
+            Write-Host "    SarAsio had Windows look again $($record.refreshes) times"
+            if ($case.unchanged -and $record.refreshes) {
+                $record.outcome = 'failed'
+                $record.error = 'SarAsio refreshed an endpoint whose period had not changed'
+                Write-Host "    -> failed: $($record.error)"
+            }
+            $summary.scenarios += $record
+        }
+    } finally {
+        Remove-Item Env:SAR_TEST_CLOCK_FRAMES -ErrorAction SilentlyContinue
+    }
 }
 
 if ($Scenarios -contains 'bursts') {
