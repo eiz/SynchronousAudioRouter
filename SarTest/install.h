@@ -42,6 +42,17 @@ std::wstring sarDeviceInstanceId();
 bool createDeviceNode();
 bool removeDeviceNode();
 
+// Unregisters the device interfaces of SAR endpoints that no host has
+// published at the moment. Windows keeps a device's interfaces registered
+// for good, and its endpoint builder goes through all of them every time one
+// is removed. An endpoint that is published again afterwards is a new one to
+// Windows: this is for test machines.
+//
+// Only those whose path contains `id`; an empty one means all. Returns how
+// many were unregistered, and in `left` how many could not be; -1 without a
+// SAR device. Requires an elevated process.
+int forgetUnusedInterfaces(const std::wstring& id, int *left);
+
 // Installs (or updates) the driver package for the device node from an INF.
 // Requires an elevated 64-bit process on 64-bit Windows.
 bool installDriverPackage(const std::wstring& infPath, bool *rebootRequired);

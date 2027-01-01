@@ -23,6 +23,7 @@
 #include "fuzz.h"
 #include "install.h"
 #include "asiohost.h"
+#include "settled.h"
 #include "wasapi.h"
 #include "watch.h"
 #include "clockstats.h"
@@ -46,6 +47,16 @@ int usage()
         "      Create the SAR device node, install the driver package from the INF,\n"
         "      register the software clock and write the SarAsio configuration.\n"
         "  SarTest uninstall [--clock <dll>] [--remove-device]\n"
+        "  SarTest settled [--wait S]\n"
+        "      Publish an endpoint pair and wait until Windows shows it, which it does\n"
+        "      once it has worked off every endpoint change made before; fail if that\n"
+        "      takes longer than S seconds (60).\n"
+        "  SarTest forget\n"
+        "      Unregister the device interfaces of endpoints that no host has\n"
+        "      published. Windows remembers every endpoint SAR ever had, and works\n"
+        "      longer on each change the more there are. For test machines only: an\n"
+        "      endpoint that comes back is a new one to Windows, and its volume and\n"
+        "      the default device choice are lost.\n"
         "  SarTest config [--endpoints N] [--channels C] [--out <path>]\n"
         "      Write only the SarAsio configuration.\n"
         "  SarTest host [--iterations K] [--duration S] [--sarasio <dll>]\n"
@@ -248,6 +259,24 @@ int cmdUninstall(const Args& args)
     }
 
     return rc;
+}
+
+int cmdForget(const Args& args)
+{
+    int left = 0;
+    int removed = forgetUnusedInterfaces(L"", &left);
+    JsonObject json;
+
+    if (removed >= 0) {
+        logf("Unregistered %d interfaces of endpoints not in use, %d left", removed, left);
+    }
+
+    json.setString("command", "forget")
+        .setBool("passed", removed >= 0 && left == 0)
+        .setInt("removed", removed)
+        .setInt("left", left);
+    writeResults(args, json.str());
+    return removed < 0 ? 1 : left ? 2 : 0;
 }
 
 int cmdConfig(const Args& args)
@@ -523,15 +552,22 @@ int cmdRun(const Args& args)
         iteration.setDouble("stopMs", host.stats().lastStopMs)
             .setDouble("maxCallbackMs", host.stats().clock.maxCallbackMs)
             .setInt("slowCallbacks", (long long)host.stats().clock.slowCallbacks);
-        iterationJson.push_back(iteration.str());
 
         if (rc == 0 && i + 1 < iterations) {
             if (!waitForEndpointsGone(layout, waitGone)) {
                 logf("Endpoints lingered after stop");
             }
 
+            // What is left of this round would otherwise invalidate streams
+            // of the next. Restarts in quick succession are for race.
+            SettledResult settled = waitUntilSettled(waitGone);
+
+            iteration.setBool("settled", settled.settled)
+                .setDouble("settledMs", settled.shownMs);
             Sleep((DWORD)restartDelay);
         }
+
+        iterationJson.push_back(iteration.str());
     }
 
     host.close();
@@ -947,6 +983,10 @@ int wmain(int argc, wchar_t **argv)
         rc = cmdInstall(args);
     } else if (args.command == L"uninstall") {
         rc = cmdUninstall(args);
+    } else if (args.command == L"settled") {
+        rc = cmdSettled(args);
+    } else if (args.command == L"forget") {
+        rc = cmdForget(args);
     } else if (args.command == L"config") {
         rc = cmdConfig(args);
     } else if (args.command == L"host") {
