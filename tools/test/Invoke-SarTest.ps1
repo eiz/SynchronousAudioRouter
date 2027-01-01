@@ -949,9 +949,10 @@ if ($Scenarios -contains 'periods') {
     # 384 has nothing to change, so SarAsio must leave the endpoint alone.
     $periods = @('run', '--endpoints', 1, '--iterations', 1, '--duration', 5, '--prefix', 'SarTestPeriods',
         '--rate', 48000, '--channels', 2, '--sarasio', "`"$sarAsio`"")
-    # A virtual machine that stands still for 20 ms costs a few jumps in the
-    # signal. With 384 frames and a period of 10 ms there were 39 and more on
-    # Windows 11, in every run.
+    # Now and then a callback into SarAsio takes 20 ms or more, for a reason
+    # not yet known, and that costs up to 4 jumps in the signal. With 384
+    # frames and a period of 10 ms there were 39 and more on Windows 11, in
+    # every run.
     $clean = @('--max-discontinuities', 10)
     try {
         foreach ($case in @(
