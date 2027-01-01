@@ -27,6 +27,8 @@ enum class EndpointType
     Recording
 };
 
+const int kMaxExtraDelayMs = 5000;
+
 struct EndpointConfig
 {
     std::string id;
@@ -35,6 +37,10 @@ struct EndpointConfig
     int channelCount = 2;
     bool attachPhysical = false;
     int physicalChannelBase = 0;
+    // Playback endpoints: how much later than the hardware interface knows
+    // the sound is heard. If it isn't 0, Windows is told the whole delay, so
+    // that video players hold the picture back to match.
+    int extraDelayMs = 0;
 
     bool load(picojson::object& obj);
     picojson::object save();

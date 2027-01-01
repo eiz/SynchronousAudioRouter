@@ -3,8 +3,7 @@
 
 //! `NTSTATUS` as a value type.
 //!
-//! The numeric values are the ones in the Windows header `ntstatus.h` and in
-//! appendix A.4 of the driver specification.
+//! The numeric values are the ones in the Windows header `ntstatus.h`.
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
@@ -44,7 +43,10 @@ codes! {
     INVALID_DEVICE_REQUEST = 0xC000_0010;
     BUFFER_TOO_SMALL = 0xC000_0023;
     OBJECT_NAME_NOT_FOUND = 0xC000_0034;
+    DATA_OVERRUN = 0xC000_003C;
+    DATA_LATE_ERROR = 0xC000_003D;
     INSUFFICIENT_RESOURCES = 0xC000_009A;
+    DEVICE_NOT_READY = 0xC000_00A3;
     NOT_SUPPORTED = 0xC000_00BB;
     CANCELLED = 0xC000_0120;
     FILE_CLOSED = 0xC000_0128;

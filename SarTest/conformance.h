@@ -27,7 +27,8 @@ namespace SarTest {
 // failure with its status, the byte counts Windows lets a caller see, the layout
 // arithmetic of A.6, the register record of A.7 and the notification events
 // of A.8, with a real shared-mode stream on a section whose audio area is
-// not a multiple of 64 KiB.
+// not a multiple of 64 KiB. Then the packet requests of an endpoint that
+// reports a delay, which are newer than that document.
 //
 // --legacy-quirks expects the behaviour section 13 lists as quirks (the
 // driver of releases up to 0.13) where the driver in this repository

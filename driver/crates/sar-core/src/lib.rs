@@ -24,6 +24,7 @@ pub mod endpoint;
 pub mod format;
 pub mod layout;
 pub mod notify;
+pub mod presentation;
 pub mod properties;
 pub mod registers;
 pub mod registry;

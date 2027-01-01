@@ -48,6 +48,7 @@ const _: () = {
     assert!(ids::size::KSRTAUDIO_HWLATENCY == 12);
     assert!(ids::size::KSRTAUDIO_NOTIFICATION_EVENT_PROPERTY == 32);
     assert!(ids::size::KSAUDIO_PRESENTATION_POSITION == 16);
+    assert!(ids::size::KSRTAUDIO_SETWRITEPACKET_INFO == 12);
     assert!(ids::size::KSEVENTDATA == 32);
     assert!(ids::size::BOOL == 4);
 };
@@ -79,6 +80,10 @@ const fn get_set(id: u32, min_property: u32, min_data: u32) -> PropertyItem {
     PropertyItem { id, get: true, set: true, min_property, min_data }
 }
 
+const fn set(id: u32, min_property: u32, min_data: u32) -> PropertyItem {
+    PropertyItem { id, get: false, set: true, min_property, min_data }
+}
+
 /// Wave filter, filter level: the standard pin property set (A.9).
 const WAVE_FILTER_PIN_PROPERTIES: [PropertyItem; 3] = [
     get(ids::KSPROPERTY_PIN_GLOBALCINSTANCES, ids::size::KSP_PIN, ids::size::KSPIN_CINSTANCES),
@@ -94,8 +99,13 @@ const WAVE_NODE_AUDIO_PROPERTIES: [PropertyItem; 1] = [get_set(
     ids::size::KSAUDIO_CHANNEL_CONFIG,
 )];
 
-/// Wave filter, pin 0: the WaveRT property set.
-const WAVE_PIN_RTAUDIO_PROPERTIES: [PropertyItem; 10] = [
+/// Wave filter, pin 0: the WaveRT property set of an endpoint that reports a
+/// delay. Its last item is what other endpoints do not have: Windows moves
+/// audio in packets, and asks for the presentation position, on a pin that
+/// declares "set write packet", and on no other. Microsoft does not document
+/// that. It goes by the declaration alone: if the requests then fail, streams
+/// open and stay silent.
+const WAVE_PIN_RTAUDIO_PROPERTIES: [PropertyItem; 11] = [
     get(ids::KSPROPERTY_RTAUDIO_BUFFER, ids::size::KSRTAUDIO_BUFFER_PROPERTY, ids::size::KSRTAUDIO_BUFFER),
     get(
         ids::KSPROPERTY_RTAUDIO_BUFFER_WITH_NOTIFICATION,
@@ -130,7 +140,15 @@ const WAVE_PIN_RTAUDIO_PROPERTIES: [PropertyItem; 10] = [
         ids::size::KSPROPERTY,
         ids::size::KSAUDIO_PRESENTATION_POSITION,
     ),
+    set(
+        ids::KSPROPERTY_RTAUDIO_SETWRITEPACKET,
+        ids::size::KSPROPERTY,
+        ids::size::KSRTAUDIO_SETWRITEPACKET_INFO,
+    ),
 ];
+
+/// The items of [`WAVE_PIN_RTAUDIO_PROPERTIES`] every endpoint has.
+const RTAUDIO_PROPERTIES_WITHOUT_PACKETS: usize = WAVE_PIN_RTAUDIO_PROPERTIES.len() - 1;
 
 /// Topology filter, filter level: the standard pin property set.
 const TOPOLOGY_FILTER_PIN_PROPERTIES: [PropertyItem; 2] = [
@@ -185,8 +203,15 @@ fn inward(direction: Direction) -> (DataFlow, DataFlow) {
     }
 }
 
-/// Builds the wave filter's description and hands it to `f`.
-pub fn with_wave_spec<R>(direction: Direction, range: PinAudioRange, f: impl FnOnce(&FilterSpec<'_>) -> R) -> R {
+/// Builds the wave filter's description and hands it to `f`. `packets` says
+/// whether the endpoint reports a delay, and so has its audio written in
+/// packets.
+pub fn with_wave_spec<R>(
+    direction: Direction,
+    range: PinAudioRange,
+    packets: bool,
+    f: impl FnOnce(&FilterSpec<'_>) -> R,
+) -> R {
     let (streaming_flow, bridge_flow) = inward(direction);
     let playback = direction == Direction::Playback;
 
@@ -210,7 +235,12 @@ pub fn with_wave_spec<R>(direction: Direction, range: PinAudioRange, f: impl FnO
         maximum_sample_frequency: range.maximum_sample_frequency,
     }];
     let analog = [ANALOG_RANGE];
-    let rtaudio = [PropertySet { set: guids::KSPROPSETID_RtAudio, items: &WAVE_PIN_RTAUDIO_PROPERTIES }];
+    let rtaudio_items = if packets {
+        &WAVE_PIN_RTAUDIO_PROPERTIES[..]
+    } else {
+        &WAVE_PIN_RTAUDIO_PROPERTIES[..RTAUDIO_PROPERTIES_WITHOUT_PACKETS]
+    };
+    let rtaudio = [PropertySet { set: guids::KSPROPSETID_RtAudio, items: rtaudio_items }];
     let pincaps = [EventSet { set: guids::KSEVENTSETID_PinCapsChange, items: &PINCAPS_EVENTS }];
     let pins = [
         PinSpec {

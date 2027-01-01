@@ -76,6 +76,9 @@ struct EndpointLayout
     std::wstring prefix = L"SarTest";
     // Prefix of the endpoint IDs; the name prefix when empty.
     std::wstring idPrefix;
+    // The playback endpoints' extra delay. If it is 0 they report none to
+    // Windows.
+    int delayMs = 0;
 
     std::wstring playbackName(int pair) const;
     std::wstring recordingName(int pair) const;

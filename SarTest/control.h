@@ -73,6 +73,7 @@ struct EndpointRequest
     uint32_t channelCount;
     wchar_t id[64];
     wchar_t name[64];
+    uint32_t presentationDelay;     // frames; playback only, 0 for none
 };
 
 struct NotificationRecord
@@ -85,19 +86,29 @@ struct RegisterRecord
 {
     uint32_t generation;
     uint32_t positionRegister;
-    uint32_t reserved;
+    uint32_t latePackets;
     uint32_t bufferOffset;
     uint32_t bufferSize;
     uint32_t notificationCount;
     uint32_t activeChannelCount;
 };
+
+// The table of these is the cell after the register table's.
+struct PositionRecord
+{
+    uint32_t sequence;      // odd while the host is writing the rest
+    uint32_t generation;
+    uint64_t frames;
+    uint64_t time;
+};
 #pragma pack(pop)
 
 static_assert(sizeof(LayoutRequest) == 20, "A.5");
 static_assert(sizeof(LayoutReply) == 16, "A.5");
-static_assert(sizeof(EndpointRequest) == 268, "A.5");
+static_assert(sizeof(EndpointRequest) == 272, "SarCreateEndpointRequest");
 static_assert(sizeof(NotificationRecord) == 16, "A.5");
 static_assert(sizeof(RegisterRecord) == 28, "A.7");
+static_assert(sizeof(PositionRecord) == 24, "SarStreamPosition");
 
 struct ControlResult
 {

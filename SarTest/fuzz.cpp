@@ -65,7 +65,7 @@ public:
     {
         static const uint32_t values[] = {
             0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 20, 24, 31, 32, 33, 40, 63, 64, 65, 104, 255, 256,
-            267, 268, 269, 2339, 2340, 2341, 4095, 4096, 4097, 7999, 8000, 44100, 48000,
+            267, 268, 269, 271, 272, 273, 2339, 2340, 2341, 4095, 4096, 4097, 7999, 8000, 44100, 48000,
             65535, 65536, 65537, 192000, 192001, 1048576, 16777216, 134217727, 134217728,
             134217729, 0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFC, 0xFFFFFFFE, 0xFFFFFFFF,
         };
@@ -433,6 +433,8 @@ void controlWorker(Shared& shared, Worker& self)
             endpoint.channelCount = sane ? 1 + rng.below(4) : rng.interesting();
             fillName(rng, endpoint.id, L"SarFuzz");
             fillName(rng, endpoint.name, L"SarFuzz name");
+            endpoint.presentationDelay = rng.chance(50) ? 0 : sane && endpoint.type == 2 ?
+                1 + rng.below(48000) : rng.interesting();
             memcpy(input, &endpoint, sizeof(endpoint));
             inputLength = sizeof(endpoint);
         } else if (request < 85) {
@@ -567,6 +569,8 @@ void hostWorker(Shared& shared, Worker& self)
                 endpoint.channelCount = 2;
                 swprintf_s(endpoint.id, L"SarFuzzHost-%u", i);
                 swprintf_s(endpoint.name, L"SarFuzzHost %u", i);
+                // One of the two playback endpoints reports a delay.
+                endpoint.presentationDelay = i == 1 ? 4800 : 0;
                 self.at("host: create endpoint");
                 shared.count(controlRequest(
                     device, kCreateEndpoint, &endpoint, sizeof(endpoint), nullptr, 0, 60000).status);
@@ -593,6 +597,22 @@ void hostWorker(Shared& shared, Worker& self)
 
             for (HANDLE event : events) {
                 SetEvent(event);
+            }
+
+            // What the host publishes about its streams, sane or not: the
+            // driver answers Windows from it, with no lock.
+            if (result.status == kStatusSuccess) {
+                auto positions = (volatile PositionRecord *)(
+                    (BYTE *)(uintptr_t)reply.virtualAddress + reply.registerBase + 65536);
+                auto registers = (volatile RegisterRecord *)(
+                    (BYTE *)(uintptr_t)reply.virtualAddress + reply.registerBase);
+
+                for (uint32_t i = 0; i < 4; ++i) {
+                    positions[i].sequence = rng.chance(90) ? positions[i].sequence + 2 & ~1u : rng.next();
+                    positions[i].generation = rng.chance(80) ? registers[i].generation : rng.next();
+                    positions[i].frames = rng.chance(80) ? positions[i].frames + 480 : rng.next64();
+                    positions[i].time = rng.next64();
+                }
             }
         }
 
@@ -869,7 +889,8 @@ void ksWorker(Shared& shared, Worker& self)
             // The pin's own properties, with the fields a driver has to
             // distrust set to values that have to fail.
             property->Set = rng.chance(75) ? KSPROPSETID_RtAudio : KSPROPSETID_Connection;
-            property->Id = rng.below(rng.chance(90) ? 12 : 40);
+            // Up to and including "set write packet", 12.
+            property->Id = rng.below(rng.chance(90) ? 13 : 40);
             property->Flags = rng.chance(75) ? KSPROPERTY_TYPE_GET : KSPROPERTY_TYPE_SET;
 
             const uint64_t handleValues[] = {

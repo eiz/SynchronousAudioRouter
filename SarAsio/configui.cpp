@@ -170,8 +170,9 @@ INT_PTR EndpointsPropertySheetPage::dialogProc(
 
             switch (nmh->idFrom) {
                 case 1004: // _listView
-                    if (nmh->code == LVN_ITEMCHANGED) {
-                        updateEnabled();
+                    switch (nmh->code) {
+                        case LVN_ITEMCHANGED: updateEnabled(); break;
+                        case LVN_ITEMACTIVATE: onOpenEndpoint(); break;
                     }
 
                     break;
@@ -275,15 +276,26 @@ void EndpointsPropertySheetPage::onAddEndpoint()
         }
     }
 
-    auto result = DialogBoxParam(
-        gDllModule,
-        MAKEINTRESOURCE(IDD_CONFIG_ENDPOINT_DETAILS),
-        _hwnd,
-        &EndpointsPropertySheetPage::epDialogProcStub,
-        (LPARAM)this);
-
-    if (result == IDOK) {
+    if (showEpDialog(false) == IDOK) {
         _config.endpoints.push_back(_epDialogConfig);
+        refreshEndpointList();
+        updateEnabled();
+        changed();
+    }
+}
+
+void EndpointsPropertySheetPage::onOpenEndpoint()
+{
+    auto index = ListView_GetNextItem(_listView, -1, LVNI_SELECTED);
+
+    if (index < 0 || index >= (int)_config.endpoints.size()) {
+        return;
+    }
+
+    _epDialogConfig = _config.endpoints[index];
+
+    if (showEpDialog(true) == IDOK) {
+        _config.endpoints[index] = _epDialogConfig;
         refreshEndpointList();
         updateEnabled();
         changed();
@@ -393,13 +405,31 @@ void EndpointsPropertySheetPage::updateEnabled()
         ListView_GetSelectedCount(_listView) > 0);
 }
 
+INT_PTR EndpointsPropertySheetPage::showEpDialog(bool editing)
+{
+    _epDialogEditing = editing;
+
+    return DialogBoxParam(
+        gDllModule,
+        MAKEINTRESOURCE(IDD_CONFIG_ENDPOINT_DETAILS),
+        _hwnd,
+        &EndpointsPropertySheetPage::epDialogProcStub,
+        (LPARAM)this);
+}
+
 void EndpointsPropertySheetPage::initEpDialogControls()
 {
     _epDialogName = GetDlgItem(_epDialog, 1101);
     _epDialogType = GetDlgItem(_epDialog, 1103);
     _epDialogChannelCount = GetDlgItem(_epDialog, 1105);
+    _epDialogExtraDelay = GetDlgItem(_epDialog, 1107);
 
     Edit_LimitText(_epDialogName, MAX_ENDPOINT_NAME_LENGTH);
+    Edit_SetText(_epDialogName, _epDialogConfig.description.c_str());
+
+    // Windows goes on showing the name it first saw under an endpoint's ID.
+    Edit_SetReadOnly(_epDialogName, _epDialogEditing);
+    ComboBox_Enable(_epDialogType, !_epDialogEditing);
 
     ComboBox_AddString(_epDialogType, L"Playback");
     ComboBox_AddString(_epDialogType, L"Recording");
@@ -411,6 +441,33 @@ void EndpointsPropertySheetPage::initEpDialogControls()
     wos << _epDialogConfig.channelCount;
 
     Edit_SetText(_epDialogChannelCount, wos.str().c_str());
+    Edit_LimitText(_epDialogExtraDelay, 4);
+    Edit_SetText(_epDialogExtraDelay,
+        std::to_wstring(_epDialogConfig.extraDelayMs).c_str());
+
+    HWND tooltip = CreateWindowEx(WS_EX_TOPMOST, TOOLTIPS_CLASS, nullptr,
+        WS_POPUP | TTS_ALWAYSTIP, CW_USEDEFAULT, CW_USEDEFAULT,
+        CW_USEDEFAULT, CW_USEDEFAULT, _epDialog, nullptr, gDllModule, nullptr);
+    TOOLINFO info = {};
+
+    // Not sizeof: the DAW decides which comctl32 this gets, and version 5
+    // rejects the size that includes version 6's last field.
+    info.cbSize = TTTOOLINFOW_V2_SIZE;
+    info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    info.hwnd = _epDialog;
+    info.uId = (UINT_PTR)_epDialogExtraDelay;
+    info.lpszText = const_cast<LPWSTR>(
+        L"What your DAW adds, for example with plugins, and anything after "
+        L"the hardware interface.");
+    SendMessage(tooltip, TTM_ADDTOOL, 0, (LPARAM)&info);
+
+    updateEpDialogEnabled();
+}
+
+void EndpointsPropertySheetPage::updateEpDialogEnabled()
+{
+    // Only playback endpoints report a delay.
+    Edit_Enable(_epDialogExtraDelay, ComboBox_GetCurSel(_epDialogType) == 0);
 }
 
 bool EndpointsPropertySheetPage::updateEpDialogConfig()
@@ -447,6 +504,29 @@ bool EndpointsPropertySheetPage::updateEpDialogConfig()
     _epDialogConfig.channelCount = (int)count;
     _epDialogConfig.type = ComboBox_GetCurSel(_epDialogType) == 1 ?
         EndpointType::Recording : EndpointType::Playback;
+    _epDialogConfig.extraDelayMs = 0;
+
+    if (_epDialogConfig.type == EndpointType::Playback) {
+        WCHAR text[16] = {};
+
+        Edit_GetText(_epDialogExtraDelay, text, ARRAYSIZE(text));
+
+        // Empty is 0.
+        long delay = wcstol(text, &end, 10);
+
+        if (*end != L'\0' || delay < 0 || delay > kMaxExtraDelayMs) {
+            std::wostringstream message;
+
+            message << L"The extra delay must be a number from 0 to "
+                << kMaxExtraDelayMs << L".";
+            MessageBox(_epDialog, message.str().c_str(), TEXT("Error"),
+                MB_OK | MB_ICONERROR);
+            return false;
+        }
+
+        _epDialogConfig.extraDelayMs = (int)delay;
+    }
+
     return true;
 }
 
@@ -461,6 +541,12 @@ INT_PTR EndpointsPropertySheetPage::epDialogProc(
             break;
         case WM_COMMAND:
             switch (LOWORD(wparam)) {
+                case 1103: // _epDialogType
+                    if (HIWORD(wparam) == CBN_SELCHANGE) {
+                        updateEpDialogEnabled();
+                    }
+
+                    break;
                 case IDOK:
                     if (!updateEpDialogConfig()) {
                         break;

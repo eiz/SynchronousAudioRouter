@@ -31,6 +31,7 @@ bool EndpointConfig::load(picojson::object& obj)
     auto poChannelCount = obj.find("channelCount");
     auto poAttachPhysical = obj.find("attachPhysical");
     auto poPhysicalChannelBase = obj.find("physicalChannelBase");
+    auto poExtraDelayMs = obj.find("extraDelayMs");
 
     if (poId == obj.end() || poDescription == obj.end() ||
         poType == obj.end() || poChannelCount == obj.end()) {
@@ -82,6 +83,15 @@ bool EndpointConfig::load(picojson::object& obj)
         physicalChannelBase = (int)poPhysicalChannelBase->second.get<double>();
     }
 
+    if (poExtraDelayMs != obj.end() && poExtraDelayMs->second.is<double>()) {
+        double delay = poExtraDelayMs->second.get<double>();
+
+        // Also false for a value that isn't a number.
+        if (delay > 0) {
+            extraDelayMs = (int)min(delay, (double)kMaxExtraDelayMs);
+        }
+    }
+
     return true;
 }
 
@@ -101,6 +111,11 @@ picojson::object EndpointConfig::save()
             picojson::value(attachPhysical)));
         result.insert(std::make_pair("physicalChannelBase",
             picojson::value(double(physicalChannelBase))));
+    }
+
+    if (extraDelayMs) {
+        result.insert(std::make_pair("extraDelayMs",
+            picojson::value(double(extraDelayMs))));
     }
 
     return result;

@@ -87,6 +87,7 @@ private:
     void onHardwareInterfaceChanged();
     void onConfigureHardwareInterface();
     void onAddEndpoint();
+    void onOpenEndpoint();
     void onRemoveEndpoint();
 
     DriverConfig& _config;
@@ -100,7 +101,9 @@ private:
     HWND _addButton;
     HWND _removeButton;
 
+    INT_PTR showEpDialog(bool editing);
     void initEpDialogControls();
+    void updateEpDialogEnabled();
     bool updateEpDialogConfig();
     INT_PTR epDialogProc(
         HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
@@ -111,7 +114,9 @@ private:
     HWND _epDialogName;
     HWND _epDialogType;
     HWND _epDialogChannelCount;
+    HWND _epDialogExtraDelay;
     EndpointConfig _epDialogConfig;
+    bool _epDialogEditing = false;
 };
 
 struct ApplicationsPropertySheetPage: public PropertySheetPage

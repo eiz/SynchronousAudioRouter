@@ -19,6 +19,7 @@
 #include "sarclient.h"
 #include "utility.h"
 
+#include <atomic>
 #include <cmath>
 
 namespace Sar {
@@ -213,6 +214,10 @@ void SarClient::tick(long bufferIndex)
 
                     _registers[i].positionRegister = nextPositionRegister;
 
+                    // Before the event: it makes Windows ask the driver how
+                    // far the host is.
+                    publishPosition(i, generation);
+
                     if (!SetEvent(evt)) {
                         LOG(ERROR) << "SetEvent error " << GetLastError();
                     }
@@ -227,9 +232,46 @@ void SarClient::tick(long bufferIndex)
             } else {
                 // No notification needed, just update the position register
                 _registers[i].positionRegister = nextPositionRegister;
+                publishPosition(i, generation);
             }
         }
     }
+}
+
+// Tells the driver that one more period of the endpoint's stream has been
+// taken. Called on every tick, so it only touches memory.
+void SarClient::publishPosition(size_t index, ULONG generation)
+{
+    auto& stream = _streamPositions[index];
+
+    if (!stream.presentationDelay) {
+        return;
+    }
+
+    // The counter, not the running bit: a stream that was paused goes on.
+    if (GENERATION_NUMBER(stream.generation) != GENERATION_NUMBER(generation)) {
+        stream.frames = 0;
+    }
+
+    stream.generation = generation;
+    stream.frames += _bufferConfig.periodFrameSize;
+
+    LARGE_INTEGER now;
+
+    QueryPerformanceCounter(&now);
+
+    // The driver reads the record while this writes it, and takes only what
+    // it finds between two equal, even sequence numbers.
+    auto& position = _positions[index];
+    ULONG sequence = position.sequence;
+
+    position.sequence = sequence | 1;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    position.generation = generation;
+    position.frames = stream.frames;
+    position.time = (ULONG64)now.QuadPart;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    position.sequence = (sequence | 1) + 1;
 }
 
 bool SarClient::start()
@@ -262,11 +304,13 @@ void SarClient::stop()
 {
     if (_device != INVALID_HANDLE_VALUE) {
         _registersLock.lock();
+        logLatePackets();
         CancelIoEx(_device, nullptr);
         CloseHandle(_device);
 
         _device = INVALID_HANDLE_VALUE;
         _registers = nullptr;
+        _positions = nullptr;
         _sharedBuffer = nullptr;
         _sharedBufferSize = 0;
 
@@ -401,13 +445,64 @@ bool SarClient::setBufferLayout()
     _sharedBufferSize = response.registerBase;
     _registers = (SarEndpointRegisters *)
         ((char *)response.virtualAddress + response.registerBase);
+
+    // A driver from before an upgrade, still loaded, has no position table.
+    if (response.actualSize >=
+        response.registerBase + 2 * (DWORD64)SAR_BUFFER_CELL_SIZE) {
+
+        _positions = (SarStreamPosition *)
+            ((char *)_registers + SAR_BUFFER_CELL_SIZE);
+    } else {
+        _positions = nullptr;
+        LOG(WARNING) << "The driver is older than this version of SAR: "
+            << "endpoints can't report their delay.";
+    }
+
     return true;
+}
+
+// How long after the host takes a frame from the endpoint it is heard, in
+// frames; zero if the endpoint isn't to report it.
+DWORD SarClient::presentationDelay(const EndpointConfig& endpoint)
+{
+    if (!endpoint.extraDelayMs || endpoint.type != EndpointType::Playback ||
+        !_positions) {
+        return 0;
+    }
+
+    // What the host is given in one callback it plays in the same one, and
+    // the first frame of that is heard outputLatency later. The position is
+    // that of the end of the period, so the period counts as well.
+    double delay = (double)_bufferConfig.periodFrameSize +
+        max(_bufferConfig.outputLatency, 0) +
+        endpoint.extraDelayMs * _bufferConfig.sampleRate / 1000.0;
+
+    return (DWORD)min(delay, (double)SAR_MAX_PRESENTATION_DELAY);
+}
+
+void SarClient::logLatePackets()
+{
+    if (!_registers) {
+        return;
+    }
+
+    for (size_t i = 0; i < _streamPositions.size(); ++i) {
+        DWORD latePackets = _registers[i].latePackets;
+
+        if (_streamPositions[i].presentationDelay && latePackets) {
+            LOG(WARNING) << "Endpoint " << _driverConfig.endpoints[i].id
+                << ": Windows wrote " << latePackets
+                << " packets at the wrong time.";
+        }
+    }
 }
 
 bool SarClient::createEndpoints()
 {
     int i = 0;
     DWORD dummy;
+
+    _streamPositions.assign(_driverConfig.endpoints.size(), StreamPosition());
 
     for (auto& endpoint : _driverConfig.endpoints) {
         SarCreateEndpointRequest request = {};
@@ -416,6 +511,17 @@ bool SarClient::createEndpoints()
             SAR_ENDPOINT_TYPE_PLAYBACK : SAR_ENDPOINT_TYPE_RECORDING;
         request.channelCount = endpoint.channelCount;
         request.index = i++;
+        request.presentationDelay = presentationDelay(endpoint);
+        _streamPositions[request.index].presentationDelay =
+            request.presentationDelay;
+
+        if (request.presentationDelay) {
+            LOG(INFO) << "Endpoint " << endpoint.id << " reports a delay of "
+                << request.presentationDelay << " frames ("
+                << _bufferConfig.periodFrameSize << " period, "
+                << _bufferConfig.outputLatency << " hardware, "
+                << endpoint.extraDelayMs << " ms extra)";
+        }
 
         // wcscpy_s would abort the host process on a value that doesn't fit.
         // A long name is only cut short; a long ID can't be, since two IDs

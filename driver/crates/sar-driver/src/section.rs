@@ -18,6 +18,7 @@ use ntstatus::NtStatus;
 use sar_core::{
     cells::{CellAllocator, CellRun},
     layout::{Layout, CELL_SIZE},
+    presentation::{self, Published},
     registers::{self, Event, Record, RegisterTable},
 };
 
@@ -35,8 +36,9 @@ use sar_core::{
 /// and the locks go before the section itself.
 pub struct SharedSection {
     layout: Layout,
-    /// The register table: its pages locked, and mapped into system address
-    /// space. Offset 0 of the mapping is the first register record.
+    /// The register table and the position table after it: their pages
+    /// locked, and mapped into system address space. Offset 0 of the mapping
+    /// is the first register record.
     registers: LockedView,
     /// The audio area's pages, locked. There is no mapping of them in the
     /// kernel.
@@ -139,7 +141,7 @@ impl SharedSection {
             + u64::from(registers::offset::POSITION)
     }
 
-    /// Applies `event` to record `index` (A.7).
+    /// Applies `event` to record `index`: [`registers::update_record`].
     pub fn update_record(&self, index: u32, event: Event) -> Record {
         let _serialise = self.cells.lock();
         registers::update_record(&self.table(), index, event)
@@ -149,6 +151,19 @@ impl SharedSection {
     pub fn generation(&self, index: u32) -> u32 {
         self.table()
             .read(registers::record_offset(index) + registers::offset::GENERATION)
+    }
+
+    /// What the host last said about endpoint `index`'s stream; `None` if it
+    /// was stopped while it was saying it. Takes no lock.
+    pub fn published_position(&self, index: u32) -> Option<Published> {
+        presentation::read_position(&self.table(), index)
+    }
+
+    /// Tells the host how many of endpoint `index`'s packets came at the
+    /// wrong time. Takes no lock: it is one store, to a word no update of
+    /// the record touches.
+    pub fn write_late_packets(&self, index: u32, count: u32) {
+        registers::write_late_packets(&self.table(), index, count);
     }
 
     /// Takes the first run of `cells` free cells and maps exactly those
