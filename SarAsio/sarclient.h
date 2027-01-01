@@ -18,6 +18,7 @@
 #define _SAR_ASIO_SARCLIENT_H
 
 #include "config.h"
+#include "engineperiod.h"
 #include "sar.h"
 
 namespace Sar {
@@ -108,6 +109,7 @@ private:
     HandleQueueCompletion _handleQueueCompletion;
     bool _handleQueueStarted;
     std::mutex _registersLock;
+    EnginePeriodCheck _enginePeriodCheck;
 };
 
 } // namespace Sar

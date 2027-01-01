@@ -297,11 +297,16 @@ bool SarClient::start()
         LOG(ERROR) << "Couldn't enable registry filter";
     }
 
+    _enginePeriodCheck.start(_device, _driverConfig.endpoints,
+        minimumEnginePeriod(
+            _bufferConfig.periodFrameSize, _bufferConfig.sampleRate));
     return true;
 }
 
 void SarClient::stop()
 {
+    _enginePeriodCheck.stop();
+
     if (_device != INVALID_HANDLE_VALUE) {
         _registersLock.lock();
         logLatePackets();
@@ -431,6 +436,9 @@ bool SarClient::setBufferLayout()
     if (_driverConfig.waveRtMinimumFrames >= 2) {
         request.minimumFrameCount = _driverConfig.waveRtMinimumFrames;
     }
+
+    request.minimumEnginePeriod = minimumEnginePeriod(
+        _bufferConfig.periodFrameSize, _bufferConfig.sampleRate);
 
     if (!DeviceIoControl(_device, SAR_SET_BUFFER_LAYOUT,
         (LPVOID)&request, sizeof(request), (LPVOID)&response, sizeof(response),

@@ -189,8 +189,9 @@ AsioStatus SarAsioWrapper::getBufferSize(
         return status;
     }
 
-    // The audio engine's periodicity is always 10ms unless overriden by the
-    // audio driver, which we don't do.
+    // The audio engine's periodicity is 10ms unless overridden by the audio
+    // driver. Ours does that for smaller buffers too, if two of them take
+    // longer than that (see minimumEnginePeriod).
     long maxBufferSize = (long)(sampleRate / 100.0);
 
     // If we can't effectively limit the sample rate, give up and force the
