@@ -71,7 +71,8 @@ with the time it returned, so a stall in the audio stack is named.
 
 `SarTest.exe run` does both in one process and repeats for `--iterations`,
 which is the "start the DAW, stop the DAW" cycle that creates and tears down
-all endpoints each time. A watchdog thread logs `HANG: IASIO::<call> has not
+all endpoints each time. Between iterations it waits until Windows has worked
+off the last one (`settledMs` in the results). A watchdog thread logs `HANG: IASIO::<call> has not
 returned after N ms` when a driver call exceeds `--phase-timeout` (30 s), so
 a kernel-side deadlock shows up in the log even though the process cannot
 recover from it.
@@ -86,29 +87,45 @@ watched; one that does not return within `--phase-timeout` is reported as
 `HANG`. The scenario fails if any call hung, the host failed to start or
 stop, or no stream was ever opened.
 
-After the race, `settle-after-race` waits (up to two minutes) for Windows'
-audio endpoint builder to go idle and records how long that took. The
-race's restarts queue more endpoint arrivals and removals than the builder
-can process as they happen; with 16 pairs it stays busy for about 15 s
-afterwards, tearing down and rebuilding SAR endpoints one at a time, and
-streams opened meanwhile stall for up to 4 s in Activate (and longer in
-Initialize, which the audio service serializes) or get invalidated. Without
-the wait, `recovery-after-kill` measured that instead of recovery from a
-killed host.
+Every endpoint a host starts or stops is work for Windows' audio endpoint
+builder, which gets through it on one thread. When an interface goes away it
+looks again at every endpoint of the same device, by way of all the
+interfaces that device ever registered, so stopping a host costs it time that
+grows with the square of the number of endpoints, and with every endpoint SAR
+had before. After ten restarts of 16 pairs it is busy for about a minute and
+a half on Windows 10, with nothing left to add or remove. Streams opened
+meanwhile stall in Activate (and longer in Initialize, which the audio
+service serializes) or get invalidated.
 
-`settle-after-kill` is the same wait between `kill-host` and
-`recovery-after-kill`. A host killed with every stream running leaves the
-builder busy for some ten seconds, and a host started in that time gets its
-endpoints and then has one or two of them taken away and put back, which
-its clients see as invalidated streams. That is Windows working off the
-kill, most visibly on Windows 10, and happens whichever host comes next.
+So that this does not decide the result of whichever scenario comes next,
+no scenario starts before the endpoint builder is done. `SarTest.exe settled`
+finds out by publishing an endpoint pair that never existed before and
+waiting for Windows to show it: the builder takes changes in order, so that is
+when it has worked off everything before. (How much CPU it uses does not tell: it can wait for
+seconds with most of its work still to come.) Then both audio services have
+to come to rest. If that takes longer than
+`-SettleSeconds` (60), the script restarts the two audio services, which
+drops what was queued, and says so: in the log, in the scenario's record
+(`settle`), and in a line at the end of the run that names every scenario it
+happened before (`unsettledBefore` in `summary.json`).
 
-`SarTest.exe watch` runs from before the race through recovery and logs,
-with timestamps, every change in which SAR KS interfaces are enabled, every
-endpoint state change Windows reports, and seconds in which the endpoint
-builder or audio service used 50 ms of CPU or more (`watch.log`,
-`watch.json`). An endpoint that goes `notpresent` while its interface stays
-enabled is the endpoint builder rebuilding it.
+`settle-after-race`, `-kill`, `-formats`, `-contention` and `-fuzz` record
+how long that took after the scenarios that leave Windows the most to do,
+which is their cost to it. `unsettled` means it took longer than the limit;
+that is a measurement and does not fail the run. A builder that is busy even after the restart does. Each then runs
+`SarTest.exe forget`, which unregisters the interfaces of endpoints no host
+has up, so that later scenarios do not get slower with every endpoint the
+earlier ones used. That is for a test machine only: an endpoint that comes
+back after it is a new one to Windows, without its volume and without having
+been chosen as the default device.
+
+`SarTest.exe watch` runs during the race and during the kill and its
+recovery and logs, with timestamps, every change in which SAR KS interfaces
+are enabled, every endpoint state change Windows reports, and seconds in
+which the endpoint builder or audio service used 50 ms of CPU or more
+(`watch-race.log`, `watch-kill.log`, and `.json`). An endpoint that goes
+`notpresent` while its interface stays enabled is the endpoint builder
+rebuilding it.
 
 The `issue-*` scenarios are regression checks for specific GitHub issues.
 `SarTest.exe control-panel` (#133) opens SAR's control panel on a running
@@ -205,6 +222,8 @@ started.
 ```
 SarTest install --inf <SynchronousAudioRouter.inf> [--endpoints N] [--channels C]
 SarTest uninstall [--remove-device]
+SarTest settled [--wait S]
+SarTest forget
 SarTest config [--endpoints N] [--channels C] [--out <path>]
 SarTest host [--iterations K] [--duration S]
 SarTest wasapi [--duration S] [--wait S] [--expect-invalidation]

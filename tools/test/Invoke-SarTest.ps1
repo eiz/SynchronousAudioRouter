@@ -39,6 +39,9 @@ param(
     # list. Installation always runs.
     [string[]]$Scenarios = @('issues', 'conformance', 'matrix', 'race', 'kill', 'formats', 'contention', 'fuzz', 'unload', 'device', 'browser'),
     [int]$RaceCycles = 10,
+    # How long a scenario waits for Windows to work off the endpoint changes
+    # of the ones before it, before the audio services are restarted instead.
+    [double]$SettleSeconds = 60,
     # Extra idle time between the race and the kill scenario, on top of
     # waiting for the endpoint builder to go idle (diagnostics).
     [int]$PostRaceDelaySeconds = 0,
@@ -175,14 +178,174 @@ $summary = [ordered]@{
     scenarios = @()
 }
 
+# Every endpoint a host starts or stops is a change that Windows' audio
+# endpoint builder works off on one thread, and for every interface that goes
+# away it looks at all the interfaces the SAR device ever registered. The work
+# therefore grows with the square of the number of endpoints, and with every
+# endpoint an earlier scenario used. Scenarios that start hosts in a row leave
+# it busy for anything from seconds to several minutes, and a stream opened
+# meanwhile stalls in Activate or Initialize, or is invalidated.
+#
+# That is worth measuring, but it says nothing about the scenario that comes
+# next. So no scenario starts before the builder is idle; if it does not get
+# there in time, its queue is dropped by restarting the audio services, and
+# the results say so.
+
+# Runs one of SarTest's housekeeping commands; its exit code is in
+# $LASTEXITCODE. With the error preference this script runs with, Windows
+# PowerShell takes anything a program writes to stderr for a fatal error.
+function Invoke-SarTestHelper {
+    $ErrorActionPreference = 'Continue'
+    (& (Join-Path $ToolsDir 'SarTest.exe') @args 2>&1 | ForEach-Object { "$_" }) -join ' '
+}
+
+# Waits until Windows has worked off every endpoint change made so far.
+# "SarTest settled" publishes an endpoint pair that never existed before and
+# waits for it to show up: the builder takes changes in order, so that is when
+# it is done with all the earlier ones. That it uses no CPU proves nothing:
+# after 32 pairs on Windows 10 it first waits four seconds for the audio
+# service and then works for forty.
+#
+# After that the two services have to come to rest as well, which the audio
+# service has not by then when there were many changes: together under 25 ms of
+# CPU in each quarter of a second for a second.
+function Wait-EndpointBuilderIdle {
+    param([double]$TimeoutSeconds)
+
+    $state = [ordered]@{ settled = $true; seconds = 0; cpuSeconds = 0 }
+    $procs = @(Get-CimInstance Win32_Service -Filter "Name='AudioEndpointBuilder' OR Name='Audiosrv'" |
+        Where-Object ProcessId | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+    if (-not $procs) { return $state }
+
+    $cpu = {
+        $total = 0
+        foreach ($proc in $procs) { $proc.Refresh(); $total += $proc.TotalProcessorTime.TotalMilliseconds }
+        $total
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $first = $last = & $cpu
+
+    $out = Invoke-SarTestHelper settled --wait ([int]$TimeoutSeconds) --results (Join-Path $ResultsDir 'settled.json')
+    $state.seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
+    if ($LASTEXITCODE -eq 2) {
+        $state.settled = $false
+        $state.cpuSeconds = [math]::Round(((& $cpu) - $first) / 1000, 1)
+        return $state
+    }
+    if ($LASTEXITCODE -ne 0) {
+        # Without a device there is nothing to wait for but the services.
+        Write-Warning "SarTest settled exited with $LASTEXITCODE : $out"
+    }
+
+    $quiet = 0
+    $last = & $cpu
+    $deadline = [math]::Max($TimeoutSeconds, $clock.Elapsed.TotalSeconds + 5)
+    while ($quiet -lt 4 -and $clock.Elapsed.TotalSeconds -lt $deadline) {
+        Start-Sleep -Milliseconds 250
+        $now = & $cpu
+        if ($now - $last -lt 25) {
+            $quiet++
+        } else {
+            $quiet = 0
+            $state.seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
+        }
+        $last = $now
+    }
+
+    $state.settled = $quiet -ge 4
+    $state.cpuSeconds = [math]::Round(($last - $first) / 1000, 1)
+    return $state
+}
+
+# Restarts the two audio services and with that drops what the endpoint
+# builder still had to do. Their processes are ended, not asked to stop, so
+# that it takes the same few seconds however much there was.
+function Restart-AudioServices {
+    $names = 'AudioEndpointBuilder', 'Audiosrv'
+    foreach ($name in 'Audiosrv', 'AudioEndpointBuilder') {
+        $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
+        # On a machine with little memory services share processes: then only
+        # stop the service, however long that takes.
+        $shared = @(Get-CimInstance Win32_Service -Filter "ProcessId=$($svc.ProcessId)").Count -gt 1
+        if ($svc.ProcessId -and -not $shared) {
+            Stop-Process -Id $svc.ProcessId -Force -ErrorAction SilentlyContinue
+        } else {
+            Stop-Service -Name $name -Force -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($name in $names) {
+        # Until the service manager has noticed that the process is gone,
+        # starting the service does nothing or fails.
+        $deadline = (Get-Date).AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 250
+            Start-Service -Name $name -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
+        } while ((Get-Service $name).Status -ne 'Running' -and (Get-Date) -lt $deadline)
+        if ((Get-Service $name).Status -ne 'Running') { throw "$name did not come back after being restarted" }
+    }
+}
+
+# Unregisters the interfaces of endpoints no host has up, so that what the
+# endpoint builder does for the next scenarios does not depend on how many
+# endpoints the ones before them used.
+function Clear-RememberedEndpoints {
+    $out = Invoke-SarTestHelper forget --results (Join-Path $ResultsDir 'forget.json')
+    if ($LASTEXITCODE -ne 0) { Write-Warning "SarTest forget exited with $LASTEXITCODE : $out" }
+}
+
+# Brings Windows' audio services to rest before a scenario. Returns what that
+# took, for the scenario's record.
+$script:unsettled = @()
+function Wait-AudioSettled {
+    param([string]$Before, [double]$TimeoutSeconds = $SettleSeconds)
+
+    $state = Wait-EndpointBuilderIdle -TimeoutSeconds $TimeoutSeconds
+    if (-not $state.settled) {
+        Write-Host "    Windows had not settled $TimeoutSeconds s before $Before; restarting its audio services"
+        $script:unsettled += $Before
+        Restart-AudioServices
+        Clear-RememberedEndpoints
+        $after = Wait-EndpointBuilderIdle -TimeoutSeconds 60
+        $state.restartedServices = $true
+        $state.settledAfterRestart = $after.settled
+        if (-not $after.settled) { Write-Warning "The endpoint builder is busy even after a restart" }
+    }
+    return $state
+}
+
+# Measures how long a scenario that floods Windows with endpoint changes
+# keeps its audio services busy, and clears up after it. The time is the
+# scenario's cost to Windows and is recorded; "unsettled" means that the
+# builder was still busy at the limit and what was left was dropped, which
+# does not fail the run. Not coming to rest even then does: nothing after
+# that could be trusted.
+function Measure-Settling {
+    param([string]$After)
+
+    $state = Wait-AudioSettled "the scenario after $After"
+    Clear-RememberedEndpoints
+    $outcome = if ($state.settled) { 'passed' } elseif ($state.settledAfterRestart) { 'unsettled' } else { 'failed' }
+    Write-Host ("==> settle-after-$After : " + $(if ($state.settled) {
+        "Windows had settled after $($state.seconds) s ($($state.cpuSeconds) s of CPU)"
+    } else {
+        "NOT SETTLED after $SettleSeconds s, the audio services were restarted"
+    }))
+    $record = [ordered]@{ name = "settle-after-$After"; outcome = $outcome }
+    foreach ($key in $state.Keys) { $record[$key] = $state[$key] }
+    return $record
+}
+
 # Runs one SarTest scenario, capturing stdout and the results JSON.
 function Invoke-Scenario {
-    param([string]$Name, [string[]]$Arguments, [int]$Timeout = $TimeoutSeconds)
+    # -NoSettle: for a scenario that joins a host that is already running, or
+    # that installs the driver.
+    param([string]$Name, [string[]]$Arguments, [int]$Timeout = $TimeoutSeconds, [switch]$NoSettle)
 
     $log = Join-Path $ResultsDir "$Name.log"
     $json = Join-Path $ResultsDir "$Name.json"
     $argList = @($Arguments) + @('--results', "`"$json`"")
     Write-Host "==> $Name : SarTest $($argList -join ' ')"
+    $settle = if (-not $NoSettle) { Wait-AudioSettled $Name }
     # So that a SarTest that dies without writing results isn't given the
     # results of an earlier run.
     Remove-Item $json -ErrorAction SilentlyContinue
@@ -193,6 +356,7 @@ function Invoke-Scenario {
     $null = $proc.Handle
     $exited = $proc.WaitForExit($Timeout * 1000)
     $record = [ordered]@{ name = $Name; arguments = ($argList -join ' '); log = $log; results = $json }
+    if ($settle) { $record.settle = $settle }
 
     if (-not $exited) {
         Write-Warning "$Name did not exit within $Timeout s - treating as hung"
@@ -237,6 +401,8 @@ function Set-SarAsioRegistered {
 function Invoke-AppRoutingScenario {
     $name = 'app-routing'
     $record = [ordered]@{ name = $name }
+    # Before SarAsio is registered: the wait is not to go through it.
+    $record.settle = Wait-AudioSettled $name
 
     try { Set-SarAsioRegistered $true } catch {
         $record.outcome = 'error'
@@ -359,6 +525,9 @@ function Invoke-BrowserScenario {
     if ($installers) { $record.edgeInstallers = @($installers | ForEach-Object { $_.Path }) }
     $started = Get-Date
 
+    # Before SarAsio is registered: the wait is not to go through it.
+    $record.settle = Wait-AudioSettled $Name
+
     try { Set-SarAsioRegistered $true } catch {
         $record.outcome = 'error'
         $record.error = "$_"
@@ -423,7 +592,7 @@ function Invoke-BrowserScenario {
         return $record
     }
 
-    $meter = Invoke-Scenario $Name @('meter', '--duration', 20, '--process', 'msedge.exe') -Timeout 120
+    $meter = Invoke-Scenario $Name @('meter', '--duration', 20, '--process', 'msedge.exe') -Timeout 120 -NoSettle
     foreach ($key in $meter.Keys) { if (-not $record.Contains($key)) { $record[$key] = $meter[$key] } }
 
     # Facts about Edge's audio service: its sandbox, its mitigation policies,
@@ -491,35 +660,6 @@ if ($Scenarios -contains 'browser') {
     Set-ItemProperty $updatePolicy UpdateDefault 0 -Type DWord
 }
 
-# Waits until Windows' audio endpoint builder has worked off the endpoint
-# changes earlier scenarios caused, and returns the seconds waited. A burst
-# of host restarts (the race) leaves it busy for a while, tearing down and
-# rebuilding SAR endpoints one at a time; streams opened meanwhile stall in
-# Activate/Initialize or fail. Idle: under 100 ms of its CPU per second for
-# three seconds in a row.
-function Wait-EndpointBuilderIdle {
-    param([int]$TimeoutSeconds = 120)
-
-    $svc = Get-CimInstance Win32_Service -Filter "Name='AudioEndpointBuilder'"
-    $proc = if ($svc) { Get-Process -Id $svc.ProcessId -ErrorAction SilentlyContinue }
-    $started = Get-Date
-
-    if (-not $proc) { return 0 }
-
-    $last = $proc.TotalProcessorTime.TotalMilliseconds
-    $quiet = 0
-
-    while (((Get-Date) - $started).TotalSeconds -lt $TimeoutSeconds -and $quiet -lt 3) {
-        Start-Sleep -Seconds 1
-        $proc.Refresh()
-        $now = $proc.TotalProcessorTime.TotalMilliseconds
-        if ($now - $last -lt 100) { $quiet++ } else { $quiet = 0 }
-        $last = $now
-    }
-
-    return [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
-}
-
 Disable-SystemSounds
 
 # Windows Server images ship with the audio stack disabled.
@@ -541,7 +681,7 @@ if (-not $SkipInstall) {
         }
     }
 
-    $install = Invoke-Scenario 'install' @('install', '--inf', "`"$inf`"", '--clock', "`"$clock`"",
+    $install = Invoke-Scenario 'install' -NoSettle @('install', '--inf', "`"$inf`"", '--clock', "`"$clock`"",
         '--endpoints', $EndpointCounts[0], '--channels', $Channels)
     $summary.scenarios += $install
 
@@ -632,18 +772,22 @@ if ($Scenarios -contains 'matrix') {
     }
 }
 
-# Timeline of SAR interface and endpoint state changes across the race, kill
-# and recovery scenarios, for lining up with what their clients saw.
-$watchProc = $null
-if ($Scenarios -contains 'race' -or $Scenarios -contains 'kill') {
-    $watchStop = Join-Path $ResultsDir 'watch.stop'
-    $watchJson = Join-Path $ResultsDir 'watch.json'
-    Remove-Item $watchStop -ErrorAction SilentlyContinue
-    $watchProc = Start-Process -FilePath $sarTest -NoNewWindow -PassThru `
-        -RedirectStandardOutput (Join-Path $ResultsDir 'watch.log') `
-        -ArgumentList @('watch', '--duration', 3600, '--stop-file', "`"$watchStop`"",
-            '--results', "`"$watchJson`"")
-    $null = $watchProc.Handle
+# Timeline of SAR interface and endpoint state changes across a group of
+# scenarios, for lining up with what their clients saw. One for each group: a
+# watch sees nothing more of the audio services once they were restarted.
+function Start-Watch([string]$Group) {
+    $script:watchStop = Join-Path $ResultsDir "watch-$Group.stop"
+    Remove-Item $script:watchStop -ErrorAction SilentlyContinue
+    $script:watchProc = Start-Process -FilePath $sarTest -NoNewWindow -PassThru `
+        -RedirectStandardOutput (Join-Path $ResultsDir "watch-$Group.log") `
+        -ArgumentList @('watch', '--duration', 3600, '--stop-file', "`"$script:watchStop`"",
+            '--results', "`"$(Join-Path $ResultsDir "watch-$Group.json")`"")
+    $null = $script:watchProc.Handle
+}
+
+function Stop-Watch {
+    New-Item -ItemType File -Path $script:watchStop -Force | Out-Null
+    if (-not $script:watchProc.WaitForExit(30000)) { try { $script:watchProc.Kill() } catch { } }
 }
 
 if ($Scenarios -contains 'race') {
@@ -651,24 +795,12 @@ if ($Scenarios -contains 'race') {
     # streams on its endpoints: the start-up race reported against
     # many-endpoint setups.
     $count = $EndpointCounts[-1]
+    Start-Watch 'race'
     $summary.scenarios += Invoke-Scenario "race-${count}x${Channels}" (
         @('race', '--endpoints', $count, '--cycles', $RaceCycles, '--up', 3, '--down', 200,
           '--openers', 4) + $common)
-}
-
-if ($Scenarios -contains 'race') {
-    # Let the endpoint builder catch up with the race before the kill
-    # scenario, so recovery-after-kill measures recovery from a killed host
-    # rather than the race's aftermath. How long that takes is the race's
-    # cost to Windows; a builder still busy after two minutes fails.
-    $settleTimeout = 120
-    $waited = Wait-EndpointBuilderIdle -TimeoutSeconds $settleTimeout
-    Write-Host "==> settle-after-race : endpoint builder idle after $waited s"
-    $summary.scenarios += [ordered]@{
-        name = 'settle-after-race'
-        outcome = if ($waited -lt $settleTimeout) { 'passed' } else { 'failed' }
-        seconds = $waited
-    }
+    $summary.scenarios += Measure-Settling 'race'
+    Stop-Watch
 
     if ($PostRaceDelaySeconds -gt 0) {
         Write-Host "==> idling another $PostRaceDelaySeconds s"
@@ -683,6 +815,8 @@ if (-not $SkipKillTest -and $Scenarios -contains 'kill') {
     $hostLog = Join-Path $ResultsDir 'kill-host.log'
     $hostJson = Join-Path $ResultsDir 'kill-host.json'
     Write-Host "==> kill-host : starting a host with $count endpoint pairs"
+    $null = Wait-AudioSettled 'kill-host'
+    Start-Watch 'kill'
     $hostProc = Start-Process -FilePath $sarTest -NoNewWindow -PassThru -RedirectStandardOutput $hostLog `
         -ArgumentList (@('host', '--endpoints', $count, '--duration', 120, '--results', "`"$hostJson`"") + $common)
     $null = $hostProc.Handle
@@ -753,28 +887,14 @@ if (-not $SkipKillTest -and $Scenarios -contains 'kill') {
     Write-Host "    -> $($kill.outcome)$(if ($kill.error) { ': ' + $kill.error })"
     $summary.scenarios += $kill
 
-    # Let the endpoint builder catch up with the kill before the next host
-    # starts. It takes a killed host's endpoints down one at a time and is
-    # still at it after both processes have gone; a host started meanwhile
-    # gets its endpoints and then has some of them taken away again. How
-    # long the builder needs is the kill's cost to Windows; one that is
-    # still busy after two minutes fails.
-    $settleTimeout = 120
-    $waited = Wait-EndpointBuilderIdle -TimeoutSeconds $settleTimeout
-    Write-Host "==> settle-after-kill : endpoint builder idle after $waited s"
-    $summary.scenarios += [ordered]@{
-        name = 'settle-after-kill'
-        outcome = if ($waited -lt $settleTimeout) { 'passed' } else { 'failed' }
-        seconds = $waited
-    }
+    # A killed host's endpoints are still being taken down after both
+    # processes have gone, and a host started meanwhile gets its endpoints
+    # and then has some of them taken away again.
+    $summary.scenarios += Measure-Settling 'kill'
 
     $summary.scenarios += Invoke-Scenario 'recovery-after-kill' (
         @('run', '--endpoints', $count, '--iterations', 1, '--duration', $Duration) + $common)
-}
-
-if ($watchProc) {
-    New-Item -ItemType File -Path $watchStop -Force | Out-Null
-    if (-not $watchProc.WaitForExit(30000)) { try { $watchProc.Kill() } catch { } }
+    Stop-Watch
 }
 
 if ($Scenarios -contains 'formats') {
@@ -817,7 +937,7 @@ if ($Scenarios -contains 'formats') {
     }
     $summary.scenarios += Invoke-Scenario 'endpoints-32x2' (
         @('run', '--endpoints', 32, '--iterations', 1, '--duration', $Duration) + $common)
-    $null = Wait-EndpointBuilderIdle -TimeoutSeconds 180
+    $summary.scenarios += Measure-Settling 'formats'
 }
 
 if ($Scenarios -contains 'bursts') {
@@ -856,7 +976,7 @@ if ($Scenarios -contains 'contention') {
     $contention = @('contention', '--endpoints', 32, '--rounds', 5)
     if ($ContentionLimitMs -gt 0) { $contention += @('--max-wait-ms', $ContentionLimitMs) }
     $summary.scenarios += Invoke-Scenario 'contention' $contention
-    $null = Wait-EndpointBuilderIdle -TimeoutSeconds 180
+    $summary.scenarios += Measure-Settling 'contention'
 }
 
 if ($Scenarios -contains 'fuzz') {
@@ -870,7 +990,7 @@ if ($Scenarios -contains 'fuzz') {
     $summary.scenarios += Invoke-Scenario 'fuzz' $fuzz -Timeout ($FuzzSeconds + 300)
     # It leaves Windows' endpoint builder with a few hundred endpoints to
     # forget; the driver has to work once that has settled.
-    $null = Wait-EndpointBuilderIdle -TimeoutSeconds 180
+    $summary.scenarios += Measure-Settling 'fuzz'
     $summary.scenarios += Invoke-Scenario 'run-after-fuzz' (
         @('run', '--endpoints', $EndpointCounts[0], '--iterations', 1, '--duration', $Duration) + $common)
 }
@@ -979,6 +1099,7 @@ function Invoke-DeviceDisableScenario {
     $hostLog = Join-Path $ResultsDir "$Name-host.log"
     $hostJson = Join-Path $ResultsDir "$Name-host.json"
     Write-Host "==> $Name : starting a host with $pairs endpoint pairs and streaming through them"
+    $record.settle = Wait-AudioSettled $Name
     $hostProc = Start-Process -FilePath $sarTest -NoNewWindow -PassThru -RedirectStandardOutput $hostLog `
         -ArgumentList (@('host', '--endpoints', $pairs, '--duration', 120, '--results', "`"$hostJson`"") + $common)
     $null = $hostProc.Handle
@@ -1094,13 +1215,20 @@ if ($SurviveOnly) {
         }
     }
 }
+# Scenarios before which the audio services had to be restarted.
+$summary.unsettledBefore = @($script:unsettled)
 $outcomes = $summary.scenarios | ForEach-Object { $_.outcome }
-$summary.passed = -not ($outcomes | Where-Object { 'passed', 'skipped', 'tolerated' -notcontains $_ })
+$summary.passed = -not ($outcomes | Where-Object { 'passed', 'skipped', 'tolerated', 'unsettled' -notcontains $_ })
 $summary | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $ResultsDir 'summary.json')
 
 Write-Host ''
 Write-Host 'Scenario summary:'
 $summary.scenarios | ForEach-Object { Write-Host ("  {0,-24} {1}" -f $_.name, $_.outcome) }
+
+if ($script:unsettled) {
+    Write-Host ''
+    Write-Host "Windows had not settled within $SettleSeconds s, and its audio services were restarted, before: $($script:unsettled -join ', ')"
+}
 
 if ($outcomes -contains 'hung') { exit 2 }
 if ($summary.passed) { exit 0 } else { exit 1 }

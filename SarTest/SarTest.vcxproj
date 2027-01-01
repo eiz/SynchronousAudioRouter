@@ -97,6 +97,7 @@
     <ClCompile Include="common.cpp" />
     <ClCompile Include="conformance.cpp" />
     <ClCompile Include="contention.cpp" />
+    <ClCompile Include="settled.cpp" />
     <ClCompile Include="control.cpp" />
     <ClCompile Include="fuzz.cpp" />
     <ClCompile Include="install.cpp" />
@@ -108,6 +109,7 @@
     <ClInclude Include="common.h" />
     <ClInclude Include="conformance.h" />
     <ClInclude Include="contention.h" />
+    <ClInclude Include="settled.h" />
     <ClInclude Include="control.h" />
     <ClInclude Include="fuzz.h" />
     <ClInclude Include="install.h" />

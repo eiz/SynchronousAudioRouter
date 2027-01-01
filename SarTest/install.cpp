@@ -21,6 +21,7 @@
 #include <newdev.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <set>
 
 namespace SarTest {
 
@@ -181,6 +182,86 @@ std::wstring sarDeviceInstanceId()
 
     SetupDiDestroyDeviceInfoList(set);
     return result;
+}
+
+// The interfaces of one class that a device has registered, all of them or
+// only the enabled ones.
+static std::set<std::wstring> deviceInterfaces(
+    const GUID& category, const std::wstring& instanceId, ULONG flags)
+{
+    std::set<std::wstring> result;
+    std::vector<wchar_t> buffer;
+    CONFIGRET status;
+
+    do {
+        ULONG length = 0;
+
+        status = CM_Get_Device_Interface_List_SizeW(&length, (LPGUID)&category,
+            (DEVINSTID_W)instanceId.c_str(), flags);
+
+        if (status != CR_SUCCESS) {
+            break;
+        }
+
+        buffer.assign(length + 1, L'\0');
+        status = CM_Get_Device_Interface_ListW((LPGUID)&category,
+            (DEVINSTID_W)instanceId.c_str(), buffer.data(), length, flags);
+    } while (status == CR_BUFFER_SMALL);
+
+    if (status != CR_SUCCESS) {
+        logf("Couldn't list the SAR device's interfaces: CONFIGRET %lu", status);
+        return result;
+    }
+
+    for (const wchar_t *p = buffer.data(); *p; p += wcslen(p) + 1) {
+        result.insert(p);
+    }
+
+    return result;
+}
+
+int forgetUnusedInterfaces(const std::wstring& id, int *left)
+{
+    // KSCATEGORY_AUDIO, _REALTIME, _RENDER, _CAPTURE and _TOPOLOGY: the
+    // classes the driver registers its filters in.
+    static const GUID categories[] = {
+        { 0x6994ad04, 0x93ef, 0x11d0, { 0xa3, 0xcc, 0x00, 0xa0, 0xc9, 0x22, 0x31, 0x96 } },
+        { 0xeb115ffc, 0x10c8, 0x4964, { 0x83, 0x1d, 0x6d, 0xcb, 0x02, 0xe6, 0xf2, 0x3f } },
+        { 0x65e8773e, 0x8f56, 0x11d0, { 0xa3, 0xb9, 0x00, 0xa0, 0xc9, 0x22, 0x31, 0x96 } },
+        { 0x65e8773d, 0x8f56, 0x11d0, { 0xa3, 0xb9, 0x00, 0xa0, 0xc9, 0x22, 0x31, 0x96 } },
+        { 0xdda54a40, 0x1e4c, 0x11d1, { 0xa0, 0x50, 0x40, 0x57, 0x05, 0xc1, 0x00, 0x00 } },
+    };
+    std::wstring instanceId = sarDeviceInstanceId();
+    int removed = 0;
+
+    *left = 0;
+
+    if (instanceId.empty()) {
+        logf("No SAR device is present");
+        return -1;
+    }
+
+    for (const auto& category : categories) {
+        auto enabled = deviceInterfaces(
+            category, instanceId, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+
+        for (const auto& path : deviceInterfaces(
+                category, instanceId, CM_GET_DEVICE_INTERFACE_LIST_ALL_DEVICES)) {
+            if (enabled.count(path) || !StrStrIW(path.c_str(), id.c_str())) {
+                continue;
+            }
+
+            CONFIGRET status = CM_Unregister_Device_InterfaceW(path.c_str(), 0);
+
+            if (status == CR_SUCCESS) {
+                removed++;
+            } else if ((*left)++ == 0) {
+                logf("Couldn't unregister %s: CONFIGRET %lu", narrow(path).c_str(), status);
+            }
+        }
+    }
+
+    return removed;
 }
 
 bool deviceNodeExists()
