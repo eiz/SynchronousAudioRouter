@@ -457,8 +457,8 @@ void EndpointsPropertySheetPage::initEpDialogControls()
     info.hwnd = _epDialog;
     info.uId = (UINT_PTR)_epDialogExtraDelay;
     info.lpszText = const_cast<LPWSTR>(
-        L"If this isn't 0, Windows is told it plus the hardware latency, "
-        L"so that video stays in sync.");
+        L"What your DAW adds, for example with plugins, and anything after "
+        L"the hardware interface.");
     SendMessage(tooltip, TTM_ADDTOOL, 0, (LPARAM)&info);
 
     updateEpDialogEnabled();
