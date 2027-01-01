@@ -30,11 +30,16 @@ namespace Sar {
 // engine has only just been told to write, and there are glitches. So the
 // minimum is two ASIO buffers.
 //
-// The engine uses 10 ms unless the minimum is longer. ASIO buffers of 10 ms
-// need no second one, because then the two sides take turns exactly: the
-// minimum is one, and nothing changes. With very small ones it is 2 ms. Less
-// has the engine run so often that it loses audio itself.
+// The engine uses 10 ms unless the minimum is longer. ASIO buffers of 10 ms or
+// more need no second one: the engine's period is then one buffer, and the two
+// sides take turns exactly. With very small ones the minimum is 2 ms. Less has
+// the engine run so often that it loses audio itself.
 int minimumEnginePeriod(int asioFrames, int sampleRate);
+
+// The longest ASIO buffer SAR can work with, in frames. It is the engine's
+// longest period, 100 ms: with one frame more, Windows 10 22H2 and Windows 11
+// 25H2 fail every call on the endpoint with AUDCLNT_E_INVALID_DEVICE_PERIOD.
+int longestAsioBuffer(int sampleRate);
 
 // Sees to it that Windows uses the minimum the driver was given.
 //

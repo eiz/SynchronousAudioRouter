@@ -178,9 +178,6 @@ AsioStatus SarAsioWrapper::getBufferSize(
         return status;
     }
 
-    // Limit the maximum buffer size to the system audio engine's periodicity if
-    // possible. This prevents audio glitches caused by the ASIO event loop not
-    // keeping up with the audio engine's event loop.
     double sampleRate;
 
     status = getSampleRate(&sampleRate);
@@ -189,30 +186,22 @@ AsioStatus SarAsioWrapper::getBufferSize(
         return status;
     }
 
-    // The audio engine's periodicity is 10ms unless overridden by the audio
-    // driver. Ours does that for smaller buffers too, if two of them take
-    // longer than that (see minimumEnginePeriod).
-    long maxBufferSize = (long)(sampleRate / 100.0);
+    // Windows' audio engine is given a period to match the buffer, and that
+    // can't be longer than 100 ms. Leave longer sizes out. If there are no
+    // others, createBuffers fails.
+    long longest = longestAsioBuffer((int)sampleRate);
 
-    // If we can't effectively limit the sample rate, give up and force the
-    // minimum buffer size to be used.
-    if (*minSize > maxBufferSize || !*granularity) {
-        *minSize = *preferredSize = *maxSize;
-        *granularity = 0;
+    if (*maxSize <= longest || *minSize > longest) {
         return AsioStatus::OK;
     }
 
-    // Handle power of 2 buffer sizing.
     if (*granularity == -1) {
-        while (*maxSize > maxBufferSize && *maxSize > *minSize) {
+        while (*maxSize > longest && *maxSize / 2 >= *minSize) {
             *maxSize /= 2;
         }
-    } else {
-        while (*maxSize > maxBufferSize &&
-               *maxSize - *minSize >= *granularity) {
-
-            *maxSize -= *granularity;
-        }
+    } else if (*granularity > 0) {
+        *maxSize = *minSize +
+            (longest - *minSize) / *granularity * *granularity;
     }
 
     if (*preferredSize > *maxSize) {
@@ -416,9 +405,9 @@ AsioStatus SarAsioWrapper::createBuffers(
         return status;
     }
 
-    // See comment in SarAsioWrapper::getBufferSize for details.
-    if (bufferFrameSize > (long)(sampleRate / 100.0)) {
-        LOG(ERROR) << "Invalid buffer size: larger than system audio engine periodicity";
+    if (bufferFrameSize > longestAsioBuffer((int)sampleRate)) {
+        LOG(ERROR) << "Invalid buffer size: " << bufferFrameSize
+            << " frames are longer than the 100 ms Windows' audio engine can do.";
         return AsioStatus::InvalidMode;
     }
 
