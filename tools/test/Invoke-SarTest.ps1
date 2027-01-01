@@ -961,9 +961,9 @@ if ($Scenarios -contains 'periods') {
             @{ name = '384'; frames = 384; expect = 768; more = $clean }
             @{ name = '384-again'; frames = 384; expect = 768; unchanged = $true }
             @{ name = '480'; frames = 480; expect = 480 }
-            @{ name = '512'; frames = 512; expect = 512; more = @('--max-discontinuities', 0) }
-            @{ name = '1024'; frames = 1024; expect = 1024; more = @('--max-discontinuities', 0) }
-            @{ name = '4096'; frames = 4096; expect = 4096; more = @('--max-discontinuities', 0) }
+            @{ name = '512'; frames = 512; expect = 512; more = $clean }
+            @{ name = '1024'; frames = 1024; expect = 1024; more = $clean }
+            @{ name = '4096'; frames = 4096; expect = 4096; more = $clean }
             @{ name = '256'; frames = 256; expect = 512 }
             @{ name = '96-shortest'; frames = 96; expect = 192; more = @('--engine-period', 'min') }
             @{ name = '32-shortest'; frames = 32; expect = 96; more = @('--engine-period', 'min') })) {
