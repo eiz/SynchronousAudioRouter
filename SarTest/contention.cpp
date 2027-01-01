@@ -120,22 +120,29 @@ std::wstring waveFilterPath(const std::wstring& instanceId, const std::wstring& 
     }
 
     // The reference string is the ID followed by the format
-    // (driver/docs/history/behavior.md, section 7); the topology filter's ends in
-    // "_topology".
+    // (driver/docs/history/behavior.md, section 7) and "_topology". Drivers
+    // up to 0.14 had a second filter, without that ending, and the stream
+    // was on that one.
     std::wstring wanted = L"\\" + lower(endpointId) + L"_";
     std::wstring topology = L"_topology";
+    std::wstring found;
 
     for (const wchar_t *p = buffer.data(); *p; p += wcslen(p) + 1) {
         std::wstring path = lower(p);
 
-        if (path.find(wanted) != std::wstring::npos &&
-            (path.size() < topology.size() ||
-             path.compare(path.size() - topology.size(), topology.size(), topology) != 0)) {
+        if (path.find(wanted) == std::wstring::npos) {
+            continue;
+        }
+
+        if (path.size() < topology.size() ||
+            path.compare(path.size() - topology.size(), topology.size(), topology) != 0) {
             return p;
         }
+
+        found = p;
     }
 
-    return L"";
+    return found;
 }
 
 uint32_t setLayout(HANDLE device)

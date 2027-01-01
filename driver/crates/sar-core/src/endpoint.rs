@@ -184,20 +184,18 @@ pub type NameString = WideString<NAME_UNITS>;
 pub const REFERENCE_STRING_UNITS: usize = 96;
 pub type ReferenceString = WideString<REFERENCE_STRING_UNITS>;
 
-/// Which of an endpoint's two filters a reference string names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FilterKind {
-    Wave,
-    Topology,
-}
-
-/// Builds `<id>_<channelCount>_<sampleRate>_<sampleSize>`, with `_topology`
-/// appended for the topology filter (section 7, A.9).
+/// Builds `<id>_<channelCount>_<sampleRate>_<sampleSize>_topology`, the
+/// reference string of the endpoint's filter (section 7, A.9).
+///
+/// The ending is a name and no more. An endpoint had a wave filter without it
+/// and a topology filter with it in releases up to 0.14, and the filter with
+/// the jack, which was the topology filter, is what Windows knows an endpoint
+/// by. Under any other name every endpoint would be a new one after an
+/// update, without the volume and the default device its user had chosen.
 pub fn reference_string(
     id: &[u16],
     channel_count: u32,
     layout: &Layout,
-    kind: FilterKind,
 ) -> Result<ReferenceString, NtStatus> {
     let mut s = ReferenceString::new();
     let ok = s.push_units(id)
@@ -207,7 +205,7 @@ pub fn reference_string(
         && s.push_decimal(layout.sample_rate)
         && s.push_ascii("_")
         && s.push_decimal(layout.sample_size)
-        && (kind == FilterKind::Wave || s.push_ascii("_topology"));
+        && s.push_ascii("_topology");
     if ok {
         Ok(s)
     } else {
@@ -307,11 +305,9 @@ mod tests {
     #[test]
     fn reference_strings() {
         let l = layout();
-        let wave = reference_string(&utf16("My Out"), 2, &l, FilterKind::Wave).unwrap();
-        assert_eq!(wave.as_units(), utf16("My Out_2_48000_4").as_slice());
-        assert_eq!(*wave.as_units_with_nul().last().unwrap(), 0);
-        let topo = reference_string(&utf16("My Out"), 2, &l, FilterKind::Topology).unwrap();
-        assert_eq!(topo.as_units(), utf16("My Out_2_48000_4_topology").as_slice());
+        let s = reference_string(&utf16("My Out"), 2, &l).unwrap();
+        assert_eq!(s.as_units(), utf16("My Out_2_48000_4_topology").as_slice());
+        assert_eq!(*s.as_units_with_nul().last().unwrap(), 0);
     }
 
     #[test]
@@ -326,7 +322,7 @@ mod tests {
         .validate()
         .unwrap();
         let id = utf16(&"i".repeat(63));
-        let s = reference_string(&id, 32, &l, FilterKind::Topology).unwrap();
+        let s = reference_string(&id, 32, &l).unwrap();
         assert_eq!(s.len(), 63 + 3 + 7 + 2 + 9);
         assert!(s.len() < REFERENCE_STRING_UNITS);
     }

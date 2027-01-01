@@ -82,25 +82,6 @@ fn fixed_reply(out: &mut [u8], needed: usize, fill: impl FnOnce(&mut [u8])) -> C
     }
 }
 
-/// `KSPROPERTY_PIN_PHYSICALCONNECTION`: a `KSPIN_PHYSICALCONNECTION` naming
-/// the other filter's interface `path` and its pin.
-///
-/// Layout (A.9): `Size` = 12 + path bytes, `Pin`, the path, a terminator.
-/// The reply is 12 + path bytes + 2 long.
-pub fn physical_connection(out: &mut [u8], pin: u32, path: &[u16]) -> Completion {
-    let path_bytes = path.len() * 2;
-    let needed = 12 + path_bytes + 2;
-    sized_reply(out, needed, |out| {
-        out.fill(0);
-        put_u32(out, 0, (12 + path_bytes) as u32);
-        put_u32(out, 4, pin);
-        for (i, unit) in path.iter().enumerate() {
-            out[8 + i * 2..10 + i * 2].copy_from_slice(&unit.to_le_bytes());
-        }
-        // The terminator and the padding after it are already zero.
-    })
-}
-
 /// `KSPROPERTY_PIN_NAME`: the name in UTF-16 with a terminator.
 pub fn pin_name(out: &mut [u8], name: &[u16]) -> Completion {
     let needed = name.len() * 2 + 2;
@@ -214,30 +195,12 @@ mod tests {
     }
 
     #[test]
-    fn physical_connection_layout() {
-        let path = utf16("\\??\\x");
-        let mut out = [0xFFu8; 64];
-        let c = physical_connection(&mut out, 1, &path);
-        assert_eq!(c, Completion::new(NtStatus::SUCCESS, 12 + 10 + 2));
-        assert_eq!(get_u32(&out, 0), 22, "Size = 12 + path bytes");
-        assert_eq!(get_u32(&out, 4), 1);
-        assert_eq!(&out[8..18], &[b'\\', 0, b'?', 0, b'?', 0, b'\\', 0, b'x', 0]);
-        assert_eq!(&out[18..24], &[0; 6], "terminator and padding");
-        assert_eq!(out[24], 0xFF, "nothing beyond the reported length");
-    }
-
-    #[test]
     fn variable_length_rules() {
-        let path = utf16("abc");
-        let needed = 12 + 6 + 2;
-        assert_eq!(physical_connection(&mut [], 0, &path), Completion::new(NtStatus::BUFFER_OVERFLOW, needed));
-        let mut short = [0xEEu8; 19];
-        assert_eq!(physical_connection(&mut short, 0, &path), Completion::new(NtStatus::BUFFER_TOO_SMALL, needed));
-        assert!(short.iter().all(|b| *b == 0xEE), "a short buffer is not touched");
-
         let name = utf16("Speakers");
         assert_eq!(pin_name(&mut [], &name), Completion::new(NtStatus::BUFFER_OVERFLOW, 18));
-        assert_eq!(pin_name(&mut [0u8; 17], &name), Completion::new(NtStatus::BUFFER_TOO_SMALL, 18));
+        let mut short = [0xEEu8; 17];
+        assert_eq!(pin_name(&mut short, &name), Completion::new(NtStatus::BUFFER_TOO_SMALL, 18));
+        assert!(short.iter().all(|b| *b == 0xEE), "a short buffer is not touched");
         let mut out = [0xFFu8; 20];
         assert_eq!(pin_name(&mut out, &name), Completion::new(NtStatus::SUCCESS, 18));
         assert_eq!(&out[..4], &[b'S', 0, b'p', 0]);
