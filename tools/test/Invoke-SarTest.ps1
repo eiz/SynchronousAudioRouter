@@ -952,7 +952,7 @@ if ($Scenarios -contains 'periods') {
     $periods = @('run', '--endpoints', 1, '--iterations', 1, '--duration', 5, '--prefix', 'SarTestPeriods',
         '--rate', 48000, '--channels', 2, '--sarasio', "`"$sarAsio`"")
     # A virtual machine that stands still for 20 ms costs a few jumps in the
-    # signal. With 384 frames and a period of 10 ms there were 33 and more on
+    # signal. With 384 frames and a period of 10 ms there were 39 and more on
     # Windows 11, in every run.
     $clean = @('--max-discontinuities', 10)
     try {
